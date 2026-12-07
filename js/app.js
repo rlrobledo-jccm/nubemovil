@@ -19,7 +19,7 @@ function go(view) {
 document.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => go(b.dataset.go)));
 const fmtDate = (t) => new Date(t).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' });
 function download(buf, name, type = 'application/octet-stream') {
-  const url = URL.createObjectURL(new Blob([buf], { type })); const a = document.createElement('a');
+  const url = URL.createObjectURL(buf instanceof Blob ? buf : new Blob([buf], { type })); const a = document.createElement('a');
   a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
 const safeName = (s) => (s || 'nube').replace(/[^\p{L}\p{N}_-]+/gu, '_');
@@ -81,6 +81,7 @@ async function renderProject() {
     const cls = k === 0 || o == null ? '' : o >= 0.6 && o <= 0.9 ? 'b-ok' : o >= 0.4 ? 'b-warn' : 'b-bad';
     f.innerHTML = `<img class="${cls}" loading="lazy"><figcaption>${k + 1}${k > 0 && o != null ? ` · ${(o * 100).toFixed(0)}%` : ''}</figcaption><button class="del" title="Borrar">✕</button>`;
     f.querySelector('img').src = URL.createObjectURL(ph.thumb || ph.blob);
+    f.querySelector('img').onclick = () => shareOrDownload(new File([ph.blob], `${safeName(state.project.name)}_foto_${String(k + 1).padStart(2, '0')}.jpg`, { type: 'image/jpeg' }));
     f.querySelector('.del').onclick = async () => { if (!confirm(`¿Borrar la foto ${k + 1}?`)) return; await DB.del('photos', ph.id); await reindex(); renderProject(); };
     grid.appendChild(f);
   });
@@ -90,6 +91,25 @@ async function reindex() {
   for (let i = 0; i < ph.length; i++) if (ph[i].idx !== i) { ph[i].idx = i; await DB.put('photos', ph[i]); }
   state.project.nPhotos = ph.length; await DB.put('projects', state.project);
 }
+async function shareOrDownload(file) {
+  try { if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: file.name }); return; } }
+  catch (e) { if (e && e.name === 'AbortError') return; }
+  download(file, file.name, file.type);
+}
+$('#btn-export-photos').onclick = async () => {
+  const ph = await DB.photos(state.project.id); if (!ph.length) { toast('No hay fotos.'); return; }
+  toast(`Preparando ${ph.length} fotos…`);
+  const files = [], meta = [];
+  for (const [k, x] of ph.entries()) {
+    const name = `foto_${String(k + 1).padStart(2, '0')}.jpg`;
+    files.push({ name, data: new Uint8Array(await x.blob.arrayBuffer()) }); meta.push({ foto: name, ...x.meta });
+  }
+  const res = await DB.get('results', state.project.id);
+  files.push({ name: 'metadatos.json', data: new TextEncoder().encode(JSON.stringify({ levantamiento: state.project.name, fotos: meta }, null, 1)) });
+  const logTxt = state.project.lastLog || (res && res.log); if (logTxt) files.push({ name: 'registro_procesado.txt', data: new TextEncoder().encode(logTxt) });
+  const zip = new File([self.makeZip(files)], `${safeName(state.project.name)}_fotos.zip`, { type: 'application/zip' });
+  shareOrDownload(zip);
+};
 $('#p-rename').onclick = async () => { const n = prompt('Nombre del levantamiento', state.project.name); if (n) { state.project.name = n; await DB.put('projects', state.project); renderProject(); } };
 $('#btn-del-project').onclick = async () => { if (!confirm('¿Borrar el levantamiento con todas sus fotos y su nube?')) return; await DB.deleteProject(state.project.id); state.project = null; go('home'); };
 
@@ -396,9 +416,10 @@ $('#btn-run').onclick = async () => {
   const photos = await DB.photos(p.id);
   const res = await ask({ type: 'process', blobs: photos.map(x => x.blob), metas: photos.map(x => ({ gravity: x.meta.gravity, f35: x.meta.f35 })), opts });
   try { wake && wake.release(); } catch (e) { /* */ }
-  if (res.type === 'error') { onProgress({ msg: '❌ ' + res.message, t: (Date.now() - procStart) / 1000 }); toast(res.message, 6000); return; }
+  p.lastLog = $('#proc-log').textContent; await DB.put('projects', p);
+  if (res.type === 'error') { p.lastLog += '\n❌ ' + res.message; await DB.put('projects', p); onProgress({ msg: '❌ ' + res.message, t: (Date.now() - procStart) / 1000 }); toast(res.message, 6000); return; }
   const n = res.pos.length / 3;
-  await DB.put('results', { projectId: p.id, n, pos: res.posD, col: res.col, cams: res.cams, basis: res.basis, scaled: res.scaled, scaleInfo: res.scaleInfo, nReg: res.nReg, nPhotos: photos.length, upFromSensor: res.upFromSensor, gps: photos.map(x => x.meta.gps || null), created: Date.now() });
+  await DB.put('results', { projectId: p.id, n, pos: res.posD, col: res.col, cams: res.cams, basis: res.basis, scaled: res.scaled, scaleInfo: res.scaleInfo, nReg: res.nReg, nPhotos: photos.length, upFromSensor: res.upFromSensor, gps: photos.map(x => x.meta.gps || null), log: $('#proc-log').textContent, created: Date.now() });
   p.hasCloud = true; await DB.put('projects', p);
   onProgress({ msg: `✅ ${n.toLocaleString('es-ES')} puntos · ${res.nReg}/${photos.length} fotos usadas` + (res.scaled ? ` · escala por marcador` : ' · sin escala (usa 📏 en el visor)'), t: (Date.now() - procStart) / 1000, frac: 1 });
   openViewer();
@@ -464,11 +485,12 @@ function frameCloud() {
 function updateInfo() {
   const r = V.res;
   V.geo = Pipeline.georef(r, r.gps);
-  if (V.useGeo == null) V.useGeo = !!V.geo;
+  if (V.useGeo == null) V.useGeo = !!V.geo && V.geo.reliable;
   $('#vw-geo').hidden = !V.geo; $('#vw-geo').textContent = V.useGeo ? '🌍 UTM' : '📐 local';
-  let t = `${r.n.toLocaleString('es-ES')} puntos · ${r.nReg}/${r.nPhotos} fotos · ` + (r.scaled ? 'metros, Z arriba' : (V.geo ? 'escala por GPS' : 'sin escala real (usa 📏)'));
+  let t = `${r.n.toLocaleString('es-ES')} puntos · ${r.nReg}/${r.nPhotos} fotos · ` + (r.scaled ? 'metros, Z arriba' : (V.geo && V.geo.scaleFromGPS && V.geo.reliable ? 'escala por GPS' : 'sin escala real (usa 📏)'));
   if (V.geo) { const g = V.geo;
-    t += ` · ${g.datum} UTM ${g.zone}N (EPSG:${g.epsg}): posición ±${g.posErr.toFixed(1)} m, rumbo ±${g.yawErrDeg.toFixed(0)}°` + (g.scaleFromGPS ? `, escala ±${(100 * g.scaleErr).toFixed(0)} %` : '') + (g.hasAlt ? '' : ', sin altitud'); }
+    if (!g.reliable) t += ` · GPS: recorrido demasiado corto (${g.extent.toFixed(1)} m) para orientar${g.gpsScaleRejected ? ' o escalar' : ''} la nube con el GPS; exporta en local y usa marcadores o 📏`;
+    else t += ` · ${g.datum} UTM ${g.zone}N (EPSG:${g.epsg}): posición ±${g.posErr.toFixed(1)} m, rumbo ±${g.yawErrDeg.toFixed(0)}°` + (g.scaleFromGPS ? `, escala ±${(100 * g.scaleErr).toFixed(0)} %` : '') + (g.hasAlt ? '' : ', sin altitud'); }
   $('#vw-info').textContent = t;
 }
 $('#vw-geo').onclick = () => { V.useGeo = !V.useGeo; updateInfo(); toast(V.useGeo ? 'Exportar en coordenadas UTM' : 'Exportar en coordenadas locales (origen en la primera foto)'); };

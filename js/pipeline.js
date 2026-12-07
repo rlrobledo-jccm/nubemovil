@@ -317,7 +317,13 @@
     for (const p of pts) { const x = p.L[0] - mL[0], y = p.L[1] - mL[1], X = p.U[0] - mU[0], Y = p.U[1] - mU[1];
       re += p.w * (x * X + y * Y); im += p.w * (x * Y - y * X); den += p.w * (x * x + y * y); }
     const theta = Math.atan2(im, re);
-    const s = res.scaled ? 1 : (den > 0 ? Math.hypot(re, im) / den : 1);
+    let s = res.scaled ? 1 : (den > 0 ? Math.hypot(re, im) / den : 1);
+    // error relativo previsto de escala/rumbo con este recorrido; si es grande, no se usa la escala del GPS
+    let ext0 = 0; for (const p of pts) for (const q of pts) ext0 = Math.max(ext0, Math.hypot(p.L[0] - q.L[0], p.L[1] - q.L[1]));
+    const accM0 = pts.reduce((a, p) => a + p.g.acc, 0) / pts.length;
+    const rel0 = ext0 > 0 ? 3.5 * accM0 / (Math.sqrt(pts.length) * ext0 * s) : Infinity;
+    const gpsScaleRejected = !res.scaled && rel0 > 0.2;
+    if (gpsScaleRejected) s = 1;
     const c = Math.cos(theta), sn = Math.sin(theta);
     const tE = mU[0] - s * (c * mL[0] - sn * mL[1]), tN = mU[1] - s * (sn * mL[0] + c * mL[1]);
     const alts = pts.filter(p => p.g.alt != null && isFinite(p.g.alt));
@@ -330,7 +336,8 @@
     return { zone, epsg: (zone >= 28 && zone <= 38 && latM > 0) ? 25800 + zone : (latM >= 0 ? 32600 : 32700) + zone,
       datum: (zone >= 28 && zone <= 38 && latM > 0) ? 'ETRS89' : 'WGS84', s, theta, tE, tN, tZ, hasAlt: alts.length > 0,
       n: pts.length, rms, extent: ext, posErr: errH, yawErrDeg: Math.min(180, rel * 180 / Math.PI),
-      scaleErr: !res.scaled ? rel : null, scaleFromGPS: !res.scaled };
+      scaleErr: !res.scaled && !gpsScaleRejected ? rel : null, scaleFromGPS: !res.scaled && !gpsScaleRejected, gpsScaleRejected,
+      reliable: rel < 0.35 };
   };
   P.applyGeoref = (pos, g) => {
     const out = new Float64Array(pos.length), c = Math.cos(g.theta), sn = Math.sin(g.theta), s = g.s;

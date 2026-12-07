@@ -36,7 +36,9 @@
     <label class="btn">🖼️ Importar fotos<input id="file-import" type="file" accept="image/*" multiple hidden></label>
     <button id="btn-process" class="accent">⚙️ Generar nube</button>
     <button id="btn-view" class="ghost" disabled>🧊 Ver nube</button>
+    <button id="btn-export-photos" class="ghost">📤 Exportar fotos</button>
   </div>
+  <p class="hint">Las fotos se guardan dentro de la app (no en la galería). Toca una foto para compartirla o guardarla; «Exportar fotos» las saca todas en un .zip con sus datos de solape y GPS.</p>
   <div id="photo-grid" class="grid"></div>
   <div class="row small"><button id="btn-del-project" class="danger ghost">Borrar levantamiento</button></div>
 </section>
@@ -137,6 +139,7 @@
 <script src="js/pipeline.js"></script>
 <script src="js/exif.js"></script>
 <script src="js/db.js"></script>
+<script src="js/zip.js"></script>
 <script type="module" src="js/app.js"></script>
 </body>
 </html>
