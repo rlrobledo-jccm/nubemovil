@@ -193,13 +193,15 @@ function setupExposure() {
     $('#expo-mode').hidden = false; renderExpoMode();
   } catch (e) { /* sin control de exposición */ }
 }
-function renderExpoMode() { $('#expo-mode').textContent = expo.auto ? '☀ auto' : '☀ manual'; $('#expo-box').hidden = expo.auto || !expo.ec; }
+function renderExpoMode() { $('#expo-mode').textContent = expo.auto ? '☀ auto' : '☀ manual'; $('#expo-box').hidden = expo.auto || !expo.ec; $('#expo-mode').hidden = !expo.ec; }
 $('#expo-mode').onclick = () => { expo.auto = !expo.auto; state.project.expoManual = !expo.auto; DB.put('projects', state.project); renderExpoMode(); };
 function autoExposure(st) {
-  if (!expo.auto || !expo.ec || Date.now() - expo.lastAdj < 700) return;
+  // cambios lentos y con histéresis; congelada mientras el disparo automático está a punto de disparar
+  if (!expo.auto || !expo.ec || Date.now() - expo.lastAdj < 2500) return;
+  if (auto.on && state.live && state.live.inliers >= 20 && st.clip < 0.15) return;
   let d = 0;
-  if (st.clip > 0.03) d = st.clip > 0.12 ? -0.67 : -0.33;
-  else if (st.clip < 0.005 && st.mean < 95 && expo.val < 0) d = +0.33;
+  if (st.clip > 0.05) d = st.clip > 0.15 ? -0.67 : -0.33;
+  else if (st.clip < 0.003 && st.mean < 85 && expo.val < 0) d = +0.33;
   if (d) { expo.lastAdj = Date.now(); setExpo(expo.val + d); }
 }
 
@@ -219,7 +221,8 @@ function frameStats() {
   still.sharp.push([now, sharp]); while (still.sharp.length && now - still.sharp[0][0] > 4000) still.sharp.shift();
   // quieto (adaptativo): diferencia entre fotogramas baja respecto al mínimo reciente (tolera el temblor de la mano)
   const minD = Math.min(...still.diffs.map(d => d[1]));
-  const imgStill = diff != null && diff < Math.min(12, Math.max(3.5, 1.8 * minD));
+  const expoJump = now - expo.lastAdj < 800; // un cambio de exposición altera la imagen: no cuenta como movimiento
+  const imgStill = diff != null && (expoJump || diff < Math.min(12, Math.max(3.5, 1.8 * minD)));
   const gyroOk = motion.rate == null || now - (motion.rateT || 0) > 1000 || motion.rate < 40;
   if (!(imgStill && gyroOk)) still.since = now;
   const maxSharp = Math.max(...still.sharp.map(x => x[1]));
@@ -271,7 +274,7 @@ async function liveTick() {
   if (!state.photos.length) return;
   state.liveBusy = true;
   try { const g = grabGray(v, v.videoWidth, v.videoHeight);
-    const r = await ask({ type: 'live', ...g }, [g.gray.buffer]); if (state.stream) { state.live = r; showOverlap(r); } }
+    const r = await ask({ type: 'live', ...g }, [g.gray.buffer]); if (state.stream) { state.live = smoothLive(r); showOverlap(state.live); } }
   finally { state.liveBusy = false; }
 }
 // ---------- disparo automático ----------
@@ -290,7 +293,7 @@ document.querySelectorAll('#auto-box [data-step]').forEach(b => b.onclick = () =
 async function autoCheck(r) {
   if (!auto.on || auto.shooting || !state.photos.length || !r) { $('#auto-state').textContent = ''; return; }
   const T = AUTO_T[autoStep()], par = r.parallax || 0, j = judge(r), st = still.last || { stillMs: 0, sharpOk: true };
-  const valid = j.cls === 'ok' || (j.cls === 'warn' && /dispara ya/.test(j.txt));
+  const sj = shown.j || j; const valid = sj.cls === 'ok' || (sj.cls === 'warn' && /dispara ya|desplázate un poco más/.test(sj.txt) && r.parallax >= 0.5);
   const enough = par >= 0.6 * T || r.overlap <= 0.7;       // desplazamiento suficiente para el paso elegido
   const quiet = st.stillMs >= 350 && st.sharpOk;              // parado ~0,35 s y sin desenfoque
   const mark = (ok) => ok ? '✓' : '✗';
@@ -302,6 +305,22 @@ async function autoCheck(r) {
   }
   auto.shooting = true;
   try { await $('#shutter').onclick(); auto.last = Date.now(); } finally { auto.shooting = false; }
+}
+// Suavizado del indicador: mediana de las últimas 4 mediciones (el emparejamiento en vivo es ruidoso)
+const hist = [];
+function smoothLive(r) {
+  hist.push(r); if (hist.length > 4) hist.shift();
+  const med = (k) => { const a = hist.map(x => x[k] || 0).sort((x, y) => x - y); return a[a.length >> 1]; };
+  return { ...r, overlap: med('overlap'), parallax: med('parallax'), inliers: med('inliers') };
+}
+// Histéresis del estado mostrado: solo cambia si el nuevo estado se repite 2 veces seguidas
+const shown = { cls: null, cand: null, n: 0 };
+function stableJudge(r) {
+  const j = judge(r);
+  if (shown.cls === null || j.cls === shown.cls) { shown.cls = j.cls; shown.j = j; shown.cand = null; return j; }
+  if (j.cls === shown.cand) { if (++shown.n >= 2) { shown.cls = j.cls; shown.j = j; shown.cand = null; return j; } }
+  else { shown.cand = j.cls; shown.n = 1; }
+  return { ...shown.j, txt: j.cls === shown.cls ? j.txt : shown.j.txt };
 }
 function judge(r) {
   if (!r) return { cls: 'ok', txt: 'Primera foto: encuadra la zona y dispara', color: 'var(--ok)' };
@@ -320,7 +339,7 @@ function judge(r) {
   return { cls: 'ok', txt: `Zona común ${o} %, ángulo ${par.toFixed(0)}°: ¡bien! dispara`, color: 'var(--ok)' };
 }
 function showOverlap(r) {
-  const j = judge(r);
+  const j = r ? stableJudge(r) : judge(r);
   $('#ov-fill').style.width = (r ? Math.round(r.overlap * 100) : 0) + '%'; $('#ov-fill').style.background = j.color;
   $('#ov-text').textContent = j.txt; $('#shutter').classList.toggle('ok', j.cls === 'ok');
   drawOverlay();
@@ -347,7 +366,7 @@ $('#shutter').onclick = async () => {
   const rec = await addPhoto(blob, meta);
   $('#cap-count').textContent = state.photos.length;
   const url = URL.createObjectURL(rec.thumb); $('#ghost').src = url; $('#last-thumb').src = url;
-  state.live = null; drawOverlay();
+  state.live = null; hist.length = 0; shown.cls = null; drawOverlay();
   await setLiveRef(blob);
   if (navigator.vibrate) navigator.vibrate(30);
 };
