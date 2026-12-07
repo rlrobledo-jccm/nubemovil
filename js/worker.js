@@ -9,7 +9,7 @@ const ready = (async () => {
   CV = c; return c;
 })();
 
-let liveRef = null; // rasgos de la última foto para el solape en vivo
+let liveRef = null; const LIVE_CLIP = +((typeof process !== "undefined" && process.env && process.env.LIVE_CLIP) || 1.5); // rasgos de la última foto para el solape en vivo
 
 function polyArea(p) { let a = 0; for (let i = 0; i < p.length; i++) { const [x1, y1] = p[i], [x2, y2] = p[(i + 1) % p.length]; a += x1 * y2 - x2 * y1; } return Math.abs(a) / 2; }
 function clipRect(poly, w, h) { // Sutherland–Hodgman contra [0,w]×[0,h]
@@ -79,11 +79,11 @@ self.onmessage = async (ev) => {
     const cv = await ready;
     if (msg.type === 'init') { self.postMessage({ type: 'ready' }); return; }
     if (msg.type === 'live-ref') {
-      liveRef = msg.gray ? { f: SfM.extractFeatures(cv, Pipeline.enhance(cv, msg.gray, msg.w, msg.h), msg.w, msg.h, 1500), w: msg.w, h: msg.h } : null;
+      liveRef = msg.gray ? { f: SfM.extractFeatures(cv, Pipeline.enhance(cv, msg.gray, msg.w, msg.h, LIVE_CLIP, 4), msg.w, msg.h, 1500), w: msg.w, h: msg.h } : null;
       self.postMessage({ type: 'live-ref-ok', id: msg.id }); return;
     }
     if (msg.type === 'live') {
-      const f = SfM.extractFeatures(cv, Pipeline.enhance(cv, msg.gray, msg.w, msg.h), msg.w, msg.h, 1500);
+      const f = SfM.extractFeatures(cv, Pipeline.enhance(cv, msg.gray, msg.w, msg.h, LIVE_CLIP, 4), msg.w, msg.h, 1500);
       const r = liveOverlap(cv, f, msg.w, msg.h);
       self.postMessage({ type: 'live-result', id: msg.id, ...r }); return;
     }

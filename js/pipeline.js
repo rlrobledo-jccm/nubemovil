@@ -18,10 +18,10 @@
     return { rgba: out, w: ow, h: oh, s: ow / w };
   };
   // Realce de contraste local (CLAHE): recupera textura en zonas muy iluminadas o en sombra
-  P.enhance = (cv, gray, w, h) => {
+  P.enhance = (cv, gray, w, h, clip = 2.5, tiles = 8) => {
     if (!cv || !cv.CLAHE || (typeof process !== 'undefined' && process.env && process.env.NOCLAHE)) return gray;
     const m = new cv.Mat(h, w, cv.CV_8UC1); m.data.set(gray);
-    const c = new cv.CLAHE(2.5, new cv.Size(8, 8)), o = new cv.Mat(); c.apply(m, o);
+    const c = new cv.CLAHE(clip, new cv.Size(tiles, tiles)), o = new cv.Mat(); c.apply(m, o);
     const out = new Uint8Array(o.data); m.delete(); o.delete(); c.delete(); return out;
   };
   P.gray = (rgba, n) => { const g = new Uint8Array(n); for (let i = 0; i < n; i++) g[i] = (rgba[4*i]*77 + rgba[4*i+1]*150 + rgba[4*i+2]*29) >> 8; return g; };

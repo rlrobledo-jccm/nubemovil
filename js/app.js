@@ -116,7 +116,15 @@ $('#file-import').onchange = async (e) => {
 
 // ---------- captura con solape en vivo ----------
 const motion = { g: null, q: null, qShot: null };
-function onMotion(e) { const a = e.accelerationIncludingGravity; if (a && a.x != null) motion.g = [a.x, a.y, a.z]; }
+function onMotion(e) {
+  const a = e.accelerationIncludingGravity; if (a && a.x != null) motion.g = [a.x, a.y, a.z];
+  const r = e.rotationRate; if (r && r.alpha != null) motion.rate = Math.hypot(r.alpha, r.beta, r.gamma); // °/s
+  const l = e.acceleration; if (l && l.x != null) motion.lin = Math.hypot(l.x, l.y, l.z); // m/s² sin gravedad
+  const now = Date.now(); motion.rateT = now;
+  const still = (motion.rate == null || motion.rate < 12) && (motion.lin == null || motion.lin < 0.5);
+  if (!still) motion.lastMove = now;
+  if (motion.firstT == null) motion.firstT = now;
+}
 // orientación del móvil (cuaternión a partir de alpha/beta/gamma, convención ZXY del W3C)
 function onOrient(e) {
   if (e.alpha == null) return;
@@ -155,6 +163,7 @@ $('#btn-capture').onclick = async () => {
   if (last) { await setLiveRef(last.blob); $('#ghost').src = URL.createObjectURL(last.thumb); $('#last-thumb').src = $('#ghost').src; }
   else { await ask({ type: 'live-ref', gray: null }); $('#ghost').removeAttribute('src'); $('#last-thumb').removeAttribute('src'); state.live = null; showOverlap(null); }
   motion.qShot = motion.q ? motion.q.slice() : null;
+  renderAuto();
   layoutOverlay(); state.liveTimer = setInterval(liveTick, 300);
 };
 // Compensación de exposición (Chrome Android; en iOS no está disponible desde la web)
@@ -207,8 +216,45 @@ async function liveTick() {
   try { const g = grabGray(v, v.videoWidth, v.videoHeight);
     let clip = 0; for (let i = 0; i < g.gray.length; i += 3) if (g.gray[i] >= 250) clip++;
     $('#clip-warn').hidden = clip * 3 / g.gray.length < 0.06;
-    const r = await ask({ type: 'live', ...g }, [g.gray.buffer]); if (state.stream) { state.live = r; showOverlap(r); } }
+    const r = await ask({ type: 'live', ...g }, [g.gray.buffer]); if (state.stream) { state.live = r; showOverlap(r); autoCheck(r); } }
   finally { state.liveBusy = false; }
+}
+// ---------- disparo automático ----------
+// Caminas y te detienes: al quedarte quieto ~0,6 s dispara, si la zona común y el ángulo son válidos.
+// Si te pasas del paso elegido sin detenerte, la app vibra y te pide que pares.
+const AUTO_T = { short: 2.0, normal: 3.0, long: 4.5 };
+const auto = { on: false, shooting: false, last: 0, warned: 0 };
+function autoStep() { return (state.project && state.project.autoStep) || 'normal'; }
+function renderAuto() {
+  $('#auto-toggle').classList.toggle('on', auto.on); $('#auto-box').hidden = !auto.on; $('#shutter').classList.toggle('auto', auto.on);
+  document.querySelectorAll('#auto-box [data-step]').forEach(b => b.classList.toggle('sel', b.dataset.step === autoStep()));
+}
+$('#auto-toggle').onclick = () => { auto.on = !auto.on; renderAuto();
+  toast(auto.on ? (state.photos.length ? 'Automático: camina y detente; disparará al quedarte quieto' : 'Automático: haz tú la primera foto; luego camina y detente') : 'Disparo manual', 3500); };
+document.querySelectorAll('#auto-box [data-step]').forEach(b => b.onclick = () => { state.project.autoStep = b.dataset.step; DB.put('projects', state.project); renderAuto(); });
+const hasSensors = () => motion.rateT && Date.now() - motion.rateT < 1000;
+const stillFor = () => hasSensors() ? Date.now() - (motion.lastMove || motion.firstT || 0) : null;
+async function autoCheck(r) {
+  if (!auto.on || auto.shooting || !state.photos.length || !r) { $('#auto-state').textContent = ''; return; }
+  const T = AUTO_T[autoStep()], par = r.parallax || 0, j = judge(r);
+  const valid = j.cls === 'ok' || (j.cls === 'warn' && /dispara ya/.test(j.txt));
+  const reached = par >= T || r.overlap <= 0.62;
+  const still = stillFor();
+  if (!valid) { $('#auto-state').textContent = `ángulo ${par.toFixed(1)}°`; return; }
+  if (Date.now() - auto.last < 1200) return;
+  if (still == null) { // sin sensores (p. ej. permiso denegado en iPhone): dispara al alcanzar el paso
+    $('#auto-state').textContent = `ángulo ${par.toFixed(1)}° / ${T}°`;
+    if (!reached) return;
+  } else {
+    if (still < 600) {
+      $('#auto-state').textContent = reached ? '¡para un momento!' : `ángulo ${par.toFixed(1)}° / ${T}° · detente para disparar`;
+      if (reached && Date.now() - auto.warned > 2500) { auto.warned = Date.now(); if (navigator.vibrate) navigator.vibrate([60, 60, 60]); }
+      return;
+    }
+    if (par < Math.min(T, 1.2) && r.overlap > 0.62) { $('#auto-state').textContent = `quieto, pero falta desplazamiento (${par.toFixed(1)}°)`; return; }
+  }
+  auto.shooting = true;
+  try { await $('#shutter').onclick(); auto.last = Date.now(); } finally { auto.shooting = false; }
 }
 function judge(r) {
   if (!r) return { cls: 'ok', txt: 'Primera foto: encuadra la zona y dispara', color: 'var(--ok)' };

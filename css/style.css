@@ -50,7 +50,12 @@ input[type=number], select { width:100%; font:inherit; padding:.55rem; border:1p
 #vw-panel button { background:#ffffff22; color:#fff; padding:.5rem .7rem; } #vw-panel .primary { background:var(--pri); }
 #vw-panel input[type=number] { flex:1; margin:0; } .inline { font-size:.85rem; display:flex; gap:.5rem; align-items:center; } .inline input { flex:1; }
 dialog { border:0; border-radius:16px; max-width:560px; width:92%; } dialog li { margin:.4rem 0; }
-#toast { position:fixed; left:50%; bottom:110px; transform:translateX(-50%); background:#111d; color:#fff; padding:.6rem 1rem; border-radius:12px; z-index:9; max-width:90%; text-align:center; }
-#expo-box { position:absolute; top:calc(max(10px, env(safe-area-inset-top)) + 56px); left:10px; right:10px; display:flex; gap:8px; align-items:center; background:#000a; border-radius:12px; padding:4px 10px; font-size:.85rem; }
+#toast { position:fixed; left:50%; bottom:45%; transform:translateX(-50%); background:#111d; color:#fff; padding:.6rem 1rem; border-radius:12px; z-index:9; max-width:90%; text-align:center; }
+#expo-box { position:absolute; top:calc(max(10px, env(safe-area-inset-top)) + 96px); left:10px; right:10px; display:flex; gap:8px; align-items:center; background:#000a; border-radius:12px; padding:4px 10px; font-size:.85rem; }
 #expo-box input { flex:1; } #expo-val { width:4.5em; text-align:right; }
-#clip-warn { position:absolute; top:calc(max(10px, env(safe-area-inset-top)) + 96px); left:50%; transform:translateX(-50%); background:#e5484dd0; color:#fff; padding:4px 12px; border-radius:10px; font-size:.85rem; white-space:nowrap; }
+#clip-warn { position:absolute; top:calc(max(10px, env(safe-area-inset-top)) + 136px); left:50%; transform:translateX(-50%); background:#e5484dd0; color:#fff; padding:4px 12px; border-radius:10px; font-size:.85rem; white-space:nowrap; }
+#auto-toggle.on { background:var(--ok); color:#000; font-weight:700; }
+#auto-box { position:absolute; bottom:calc(max(18px, env(safe-area-inset-bottom)) + 96px); left:10px; right:10px; background:#000a; border-radius:12px; padding:6px 10px; font-size:.85rem; display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
+#auto-box button { padding:.3rem .6rem; background:#ffffff22; color:#fff; border-radius:8px; } #auto-box button.sel { background:var(--ok); color:#000; }
+#auto-state { margin-left:auto; opacity:.85; }
+#shutter.auto { animation: pulse 1.4s infinite; } @keyframes pulse { 50% { box-shadow:0 0 0 8px #2fbf7155; } }

@@ -51,8 +51,12 @@
   <div id="cam-top">
     <button class="back round" id="cap-close">✕</button>
     <div id="ov-box"><div id="ov-bar"><div id="ov-fill"></div><div class="tick t60"></div><div class="tick t85"></div></div><div id="ov-text">Primera foto: encuadra la escena</div></div>
+    <button class="round" id="auto-toggle" title="Disparo automático">A</button>
     <button class="round" id="ghost-toggle" title="Fantasma de la foto anterior">👻</button>
   </div>
+  <div id="auto-box" hidden>Auto · paso:
+    <button data-step="short">corto</button><button data-step="normal">normal</button><button data-step="long">largo</button>
+    <span id="auto-state"></span></div>
   <div id="expo-box" hidden><span>☀</span><input id="expo" type="range"><span id="expo-val"></span></div>
   <div id="clip-warn" hidden>Zonas quemadas (blanco puro): baja la exposición ☀</div>
   <div id="cam-bottom">
@@ -114,6 +118,7 @@
   <ol>
     <li><b>Muévete, no gires.</b> Entre foto y foto camina 1 o 2 pasos de lado (o alrededor del objeto), apuntando siempre a la zona que quieres levantar. Si giras el móvil desde el mismo sitio no hay profundidad y la nube sale como una línea o un abanico. La app te avisa si detecta que has girado.</li>
     <li><b>Sigue la barra.</b> Verde = buena zona común con la foto anterior y ángulo suficiente: dispara. El contorno marca la zona común. Alrededor de un objeto (árbol), déjalo en el centro de la imagen y avanza unos 10° por foto (≈36 fotos por vuelta), manteniendo la misma distancia: a 3 m del tronco son unos 50 cm, menos de un paso. Incluye algo de suelo alrededor de la base.</li>
+    <li><b>Automático (botón A):</b> haz la primera foto, luego camina y detente; al quedarte quieto con buen solape dispara solo. Si vibra 3 veces, para.</li>
     <li><b>Misma orientación</b> (todas en vertical o todas en horizontal) y sin zoom.</li>
     <li><b>Escala:</b> coloca uno o varios marcadores impresos en la escena (planos, bien visibles en varias fotos) e indica su lado al procesar. También puedes escalar después marcando dos puntos de distancia conocida.</li>
     <li><b>Recorridos largos:</b> camina de forma continua; para cerrar una vuelta, termina viendo lo mismo que al principio y marca «recorrido cerrado».</li>

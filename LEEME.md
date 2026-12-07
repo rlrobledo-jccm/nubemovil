@@ -101,3 +101,12 @@ Casi siempre significa que las fotos se hicieron **girando el móvil desde el mi
 - Mientras capturas, aparece un aviso rojo si más del 6 % de la imagen está **quemada** (blanco puro). En Android (Chrome) aparece también un control **☀ de exposición**: bájalo hasta que desaparezca el aviso. La app lo recuerda para todo el levantamiento.
 - En iPhone, la web no puede controlar la exposición. Otra opción es hacer las fotos con la cámara nativa del móvil (con HDR) y usar «Importar fotos», aunque así se pierde la guía de solape en vivo.
 - Lo ideal es un cielo cubierto o tener el sol a la espalda, evitando el contraluz. Lo que sale blanco puro no tiene textura y no se puede reconstruir.
+
+## Disparo automático
+
+Pulsa **A** en la pantalla de cámara. Haz tú la primera foto y después **camina y detente**: cuando la app nota que estás quieto (giroscopio y acelerómetro, unos 0,6 s) y la zona común y el ángulo con la foto anterior son válidos, dispara sola y vibra.
+
+- **Paso corto / normal / largo:** fija el ángulo objetivo entre fotos (más o menos 2°, 3° y 4,5° de paralaje medido), para que la separación sea constante.
+- Si te pasas del paso o la zona común baja del 62 % sin que te hayas parado, el móvil vibra tres veces y muestra «¡para un momento!».
+- Si estás quieto pero aún no te has desplazado lo suficiente, no dispara.
+- Si el navegador no da acceso a los sensores (por ejemplo, porque se ha denegado el permiso en iPhone), dispara al alcanzar el paso elegido.
