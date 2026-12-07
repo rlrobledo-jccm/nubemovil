@@ -1,0 +1,17 @@
+{
+  "name": "NubeMóvil – nube de puntos con fotos",
+  "short_name": "NubeMóvil",
+  "description": "Captura secuencias de fotos con solape y genera nubes de puntos 3D en el propio móvil.",
+  "lang": "es",
+  "start_url": "./index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0f1a14",
+  "theme_color": "#0f1a14",
+  "icons": [
+    { "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "icons/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any maskable" },
+    { "src": "icons/icon.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

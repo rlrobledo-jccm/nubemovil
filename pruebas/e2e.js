@@ -1,0 +1,41 @@
+const puppeteer = require('/tmp/dl/node_modules/puppeteer-core');
+const fs = require('fs');
+(async () => {
+  const browser = await puppeteer.launch({ executablePath: '/usr/bin/google-chrome', headless: 'new', args: ['--no-sandbox', '--use-fake-ui-for-media-stream', '--use-fake-device-for-media-stream', '--enable-unsafe-swiftshader'] });
+  const page = await browser.newPage();
+  await page.setViewport({ width: 412, height: 860, deviceScaleFactor: 2, isMobile: true, hasTouch: true });
+  const errs = []; page.on('pageerror', e => errs.push(e.message)); page.on('console', m => { if (m.type() === 'error') errs.push(m.text()); });
+  await page.goto('http://localhost:8765/index.html');
+  await page.waitForFunction(() => document.querySelector('#engine-status').textContent.includes('listo'), { timeout: 120000 });
+  console.log('motor listo');
+  await page.click('#btn-new');
+  await page.waitForSelector('#v-project.active');
+  const dir = process.argv[2]; const files = fs.readdirSync(dir).filter(f => f.endsWith('.jpg')).sort().map(f => dir + '/' + f);
+  const input = await page.$('#file-import'); await input.uploadFile(...files);
+  await page.waitForFunction((n) => document.querySelectorAll('#photo-grid figure').length === n, { timeout: 60000 }, files.length);
+  await page.screenshot({ path: '/tmp/s_project.png' });
+  await page.click('#btn-process'); await page.waitForSelector('#v-process.active');
+  await page.type('#opt-marker', process.argv[3] || '30');
+  const t0 = Date.now();
+  await page.click('#btn-run');
+  await page.waitForSelector('#v-viewer.active', { timeout: 900000 });
+  console.log('procesado en', (Date.now() - t0) / 1000, 's');
+  console.log(await page.$eval('#proc-log', e => e.textContent.split('\n').filter(l => !l.includes('Emparejando')).slice(-8).join('\n')));
+  await new Promise(r => setTimeout(r, 1500));
+  console.log('info:', await page.$eval('#vw-info', e => e.textContent));
+  await page.screenshot({ path: '/tmp/s_viewer.png' });
+  // probar exportaciones
+  const sizes = await page.evaluate(async () => { const r = await DB.all('results'); const x = r[0]; return { ply: Pipeline.toPLYoriented({ pos: x.pos, col: x.col }).byteLength, las: Pipeline.toLAS({ pos: x.pos, col: x.col }).byteLength }; });
+  console.log('export', sizes);
+  const las = await page.evaluate(async () => { const r = (await DB.all('results'))[0]; return Array.from(new Uint8Array(Pipeline.toLAS({ pos: r.pos, col: r.col }))); });
+  fs.writeFileSync('/tmp/out.las', Buffer.from(las));
+  // captura con cámara falsa
+  await page.click('#vw-top .back'); await page.waitForSelector('#v-project.active');
+  await page.click('#btn-capture'); await new Promise(r => setTimeout(r, 3000));
+  console.log('captura:', await page.$eval('#ov-text', e => e.textContent));
+  await page.screenshot({ path: '/tmp/s_capture.png' });
+  await page.click('#shutter'); await new Promise(r => setTimeout(r, 2500));
+  console.log('tras disparo:', await page.$eval('#ov-text', e => e.textContent), 'contador', await page.$eval('#cap-count', e => e.textContent));
+  console.log('errores:', errs);
+  await browser.close();
+})().catch(e => { console.error('FALLO', e); process.exit(1); });

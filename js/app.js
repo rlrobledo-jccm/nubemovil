@@ -1,0 +1,372 @@
+// NubeMóvil – interfaz: proyectos, captura con solape en vivo, procesado y visor 3D.
+import * as THREE from 'three';
+import { OrbitControls } from '../vendor/OrbitControls.js';
+
+const $ = (s) => document.querySelector(s);
+const DB = self.DB, Pipeline = self.Pipeline;
+const state = { project: null, photos: [], stream: null, ghostOn: true, liveBusy: false, liveTimer: null, live: null, lastPhotoGray: null };
+
+// ---------- utilidades ----------
+function toast(msg, ms = 2600) { const t = $('#toast'); t.textContent = msg; t.hidden = false; clearTimeout(t._h); t._h = setTimeout(() => { t.hidden = true; }, ms); }
+function go(view) {
+  document.querySelectorAll('.view').forEach(v => v.classList.remove('active'));
+  $('#v-' + view).classList.add('active');
+  if (view !== 'capture') stopCamera();
+  if (view !== 'viewer') stopViewer();
+  if (view === 'home') renderHome();
+  if (view === 'project') renderProject();
+}
+document.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => go(b.dataset.go)));
+const fmtDate = (t) => new Date(t).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' });
+function download(buf, name, type = 'application/octet-stream') {
+  const url = URL.createObjectURL(new Blob([buf], { type })); const a = document.createElement('a');
+  a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
+}
+const safeName = (s) => (s || 'nube').replace(/[^\p{L}\p{N}_-]+/gu, '_');
+
+// ---------- worker ----------
+const worker = new Worker('js/worker.js');
+let workerReady = false; const waiters = [];
+worker.onmessage = (ev) => {
+  const m = ev.data;
+  if (m.type === 'ready') { workerReady = true; $('#engine-status').textContent = 'Motor de cálculo listo (funciona sin conexión).'; return; }
+  if (m.type === 'loading') return;
+  for (let i = 0; i < waiters.length; i++) if (waiters[i](m)) { waiters.splice(i, 1); break; }
+  if (m.type === 'progress') onProgress(m);
+};
+worker.onerror = (e) => { $('#engine-status').textContent = 'Error cargando el motor: ' + e.message; };
+worker.postMessage({ type: 'init' });
+const ask = (msg, transfer = []) => new Promise((res) => {
+  const id = Math.random().toString(36).slice(2); msg.id = id;
+  waiters.push((m) => { if (m.id === id || (msg.type === 'process' && (m.type === 'done' || m.type === 'error'))) { res(m); return true; } return false; });
+  worker.postMessage(msg, transfer);
+});
+
+// ---------- inicio ----------
+async function renderHome() {
+  const list = $('#project-list'); list.innerHTML = '';
+  const ps = (await DB.all('projects')).sort((a, b) => b.created - a.created);
+  if (!ps.length) list.innerHTML = '<li><span>Aún no hay levantamientos.</span></li>';
+  for (const p of ps) {
+    const li = document.createElement('li');
+    li.innerHTML = `<span><b></b><br><small>${fmtDate(p.created)} · ${p.nPhotos || 0} fotos${p.hasCloud ? ' · nube ✓' : ''}</small></span><span>›</span>`;
+    li.querySelector('b').textContent = p.name;
+    li.onclick = () => openProject(p.id);
+    list.appendChild(li);
+  }
+}
+$('#btn-new').onclick = async () => {
+  const name = `Levantamiento ${new Date().toLocaleDateString('es-ES')} ${new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}`;
+  const id = await DB.put('projects', { name, created: Date.now(), nPhotos: 0 });
+  await openProject(id);
+};
+$('#btn-help').onclick = () => $('#help').showModal();
+
+// ---------- proyecto ----------
+async function openProject(id) { state.project = await DB.get('projects', id); go('project'); }
+async function renderProject() {
+  const p = state.project; if (!p) return go('home');
+  $('#p-name').textContent = p.name;
+  state.photos = await DB.photos(p.id);
+  const res = await DB.get('results', p.id);
+  $('#btn-view').disabled = !res;
+  const ov = state.photos.slice(1).map(ph => ph.meta.overlap).filter(v => v != null);
+  const low = ov.filter(v => v < 0.5).length;
+  $('#p-stats').textContent = `${state.photos.length} fotos` + (ov.length ? ` · solape medio ${(100 * ov.reduce((a, b) => a + b, 0) / ov.length).toFixed(0)} %` : '') +
+    (low ? ` · ⚠️ ${low} con poco solape` : '') + (res ? ` · nube: ${(res.n).toLocaleString('es-ES')} puntos${res.scaled ? ' (en metros)' : ' (sin escala)'}` : '');
+  const grid = $('#photo-grid'); grid.innerHTML = '';
+  state.photos.forEach((ph, k) => {
+    const f = document.createElement('figure');
+    const o = ph.meta.overlap;
+    const cls = k === 0 || o == null ? '' : o >= 0.6 && o <= 0.9 ? 'b-ok' : o >= 0.4 ? 'b-warn' : 'b-bad';
+    f.innerHTML = `<img class="${cls}" loading="lazy"><figcaption>${k + 1}${k > 0 && o != null ? ` · ${(o * 100).toFixed(0)}%` : ''}</figcaption><button class="del" title="Borrar">✕</button>`;
+    f.querySelector('img').src = URL.createObjectURL(ph.thumb || ph.blob);
+    f.querySelector('.del').onclick = async () => { if (!confirm(`¿Borrar la foto ${k + 1}?`)) return; await DB.del('photos', ph.id); await reindex(); renderProject(); };
+    grid.appendChild(f);
+  });
+}
+async function reindex() {
+  const ph = await DB.photos(state.project.id);
+  for (let i = 0; i < ph.length; i++) if (ph[i].idx !== i) { ph[i].idx = i; await DB.put('photos', ph[i]); }
+  state.project.nPhotos = ph.length; await DB.put('projects', state.project);
+}
+$('#p-rename').onclick = async () => { const n = prompt('Nombre del levantamiento', state.project.name); if (n) { state.project.name = n; await DB.put('projects', state.project); renderProject(); } };
+$('#btn-del-project').onclick = async () => { if (!confirm('¿Borrar el levantamiento con todas sus fotos y su nube?')) return; await DB.deleteProject(state.project.id); state.project = null; go('home'); };
+
+async function makeThumb(blob, max = 240) {
+  const bmp = await createImageBitmap(blob); const s = max / Math.max(bmp.width, bmp.height);
+  const c = document.createElement('canvas'); c.width = Math.round(bmp.width * s); c.height = Math.round(bmp.height * s);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height); const dims = [bmp.width, bmp.height]; bmp.close();
+  return { thumb: await new Promise(r => c.toBlob(r, 'image/jpeg', 0.7)), w: dims[0], h: dims[1] };
+}
+async function addPhoto(blob, meta) {
+  const idx = state.photos.length;
+  const { thumb, w, h } = await makeThumb(blob);
+  const rec = { projectId: state.project.id, idx, blob, thumb, meta: { ...meta, w, h, time: Date.now() } };
+  rec.id = await DB.put('photos', rec); state.photos.push(rec);
+  state.project.nPhotos = state.photos.length; await DB.put('projects', state.project);
+  return rec;
+}
+$('#file-import').onchange = async (e) => {
+  const files = [...e.target.files].sort((a, b) => a.lastModified - b.lastModified || a.name.localeCompare(b.name));
+  toast(`Importando ${files.length} fotos…`);
+  for (const f of files) { const ex = await self.readExifFocal(f); await addPhoto(f, { source: 'import', name: f.name, f35: ex.f35 || null }); }
+  e.target.value = ''; renderProject();
+};
+
+// ---------- captura con solape en vivo ----------
+const motion = { g: null };
+function onMotion(e) { const a = e.accelerationIncludingGravity; if (a && a.x != null) motion.g = [a.x, a.y, a.z]; }
+async function enableMotion() {
+  try { if (typeof DeviceMotionEvent !== 'undefined' && DeviceMotionEvent.requestPermission) await DeviceMotionEvent.requestPermission(); } catch (e) { /* denegado */ }
+  window.addEventListener('devicemotion', onMotion);
+}
+// gravedad ("arriba") en coordenadas de cámara (x der., y abajo, z hacia delante)
+function gravityCam() {
+  if (!motion.g) return null;
+  const [dx, dy, dz] = motion.g, th = ((screen.orientation && screen.orientation.angle) || window.orientation || 0) * Math.PI / 180;
+  let sx = dx * Math.cos(th) - dy * Math.sin(th), sy = dx * Math.sin(th) + dy * Math.cos(th), sz = dz;
+  if (sy < 0) { sx = -sx; sy = -sy; sz = -sz; } // convenios de signo distintos según navegador: el móvil se sostiene derecho
+  const n = Math.hypot(sx, sy, sz); if (n < 5) return null;
+  return [sx / n, -sy / n, -sz / n];
+}
+
+$('#btn-capture').onclick = async () => {
+  go('capture'); await enableMotion();
+  try {
+    state.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } } });
+  } catch (e) { toast('No se pudo abrir la cámara: ' + e.message + '. Necesita HTTPS y permiso de cámara.', 5000); go('project'); return; }
+  const v = $('#video'); v.srcObject = state.stream; await v.play();
+  try { const tr = state.stream.getVideoTracks()[0], cap = tr.getCapabilities ? tr.getCapabilities() : {}; if (cap.zoom) await tr.applyConstraints({ advanced: [{ zoom: cap.zoom.min }] }); } catch (e) { /* opcional */ }
+  $('#cap-count').textContent = state.photos.length;
+  const last = state.photos[state.photos.length - 1];
+  if (last) { await setLiveRef(last.blob); $('#ghost').src = URL.createObjectURL(last.thumb); $('#last-thumb').src = $('#ghost').src; }
+  else { await ask({ type: 'live-ref', gray: null }); $('#ghost').removeAttribute('src'); $('#last-thumb').removeAttribute('src'); state.live = null; showOverlap(null); }
+  layoutOverlay(); state.liveTimer = setInterval(liveTick, 300);
+};
+function stopCamera() {
+  clearInterval(state.liveTimer); state.liveTimer = null;
+  if (state.stream) { state.stream.getTracks().forEach(t => t.stop()); state.stream = null; }
+}
+$('#cap-close').onclick = () => go('project');
+$('#ghost-toggle').onclick = () => { state.ghostOn = !state.ghostOn; $('#ghost').classList.toggle('off', !state.ghostOn); };
+window.addEventListener('resize', layoutOverlay);
+function layoutOverlay() {
+  const v = $('#video'), o = $('#overlay'), g = $('#ghost'); if (!v.videoWidth) return;
+  const W = innerWidth, H = innerHeight, s = Math.min(W / v.videoWidth, H / v.videoHeight);
+  const w = v.videoWidth * s, h = v.videoHeight * s;
+  for (const el of [v, g, o]) { el.style.width = w + 'px'; el.style.height = h + 'px'; }
+  o.width = Math.round(w * devicePixelRatio); o.height = Math.round(h * devicePixelRatio);
+  drawOverlay();
+}
+const LIVE = 480;
+function grabGray(src, sw, sh, max = LIVE) {
+  const s = Math.min(1, max / Math.max(sw, sh)), w = Math.round(sw * s), h = Math.round(sh * s);
+  const c = grabGray.c || (grabGray.c = document.createElement('canvas')); c.width = w; c.height = h;
+  const ctx = c.getContext('2d', { willReadFrequently: true }); ctx.drawImage(src, 0, 0, w, h);
+  const d = ctx.getImageData(0, 0, w, h).data, g = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) g[i] = (d[4*i] * 77 + d[4*i+1] * 150 + d[4*i+2] * 29) >> 8;
+  return { gray: g, w, h };
+}
+async function setLiveRef(blob) {
+  const bmp = await createImageBitmap(blob); const g = grabGray(bmp, bmp.width, bmp.height); bmp.close();
+  await ask({ type: 'live-ref', ...g }, [g.gray.buffer]);
+}
+async function liveTick() {
+  const v = $('#video'); if (state.liveBusy || !v.videoWidth || !workerReady || !state.photos.length) return;
+  state.liveBusy = true;
+  try { const g = grabGray(v, v.videoWidth, v.videoHeight); const r = await ask({ type: 'live', ...g }, [g.gray.buffer]); if (state.stream) { state.live = r; showOverlap(r); } }
+  finally { state.liveBusy = false; }
+}
+function judge(r) {
+  if (!r) return { cls: 'ok', txt: 'Primera foto: encuadra la escena y dispara', color: 'var(--ok)' };
+  const o = r.overlap, sh = r.shift;
+  if (r.inliers < 15 || o < 0.3) return { cls: 'bad', txt: `Solape ${(o * 100).toFixed(0)} %: muy poco, vuelve hacia la foto anterior`, color: 'var(--bad)' };
+  if (o < 0.6) return { cls: 'warn', txt: `Solape ${(o * 100).toFixed(0)} %: justo, acércate un poco a la posición anterior`, color: 'var(--warn)' };
+  if (o > 0.88 || sh < 0.04) return { cls: 'warn', txt: `Solape ${(o * 100).toFixed(0)} %: desplázate más (de lado), casi no hay cambio`, color: 'var(--warn)' };
+  return { cls: 'ok', txt: `Solape ${(o * 100).toFixed(0)} %: ¡bien! dispara`, color: 'var(--ok)' };
+}
+function showOverlap(r) {
+  const j = judge(r);
+  $('#ov-fill').style.width = (r ? Math.round(r.overlap * 100) : 0) + '%'; $('#ov-fill').style.background = j.color;
+  $('#ov-text').textContent = j.txt; $('#shutter').classList.toggle('ok', j.cls === 'ok');
+  drawOverlay();
+}
+function drawOverlay() {
+  const o = $('#overlay'), ctx = o.getContext('2d'); ctx.clearRect(0, 0, o.width, o.height);
+  const r = state.live; if (!r || !r.corners) return;
+  const j = judge(r);
+  ctx.lineWidth = 3 * devicePixelRatio; ctx.strokeStyle = getComputedStyle(document.body).getPropertyValue(j.color.slice(4, -1)) || '#fff';
+  ctx.fillStyle = 'rgba(47,191,113,0.12)';
+  ctx.beginPath(); r.corners.forEach(([x, y], i) => (i ? ctx.lineTo : ctx.moveTo).call(ctx, x * o.width, y * o.height)); ctx.closePath(); ctx.fill(); ctx.stroke();
+}
+$('#shutter').onclick = async () => {
+  const v = $('#video'); if (!v.videoWidth) return;
+  const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
+  c.getContext('2d').drawImage(v, 0, 0);
+  if (state.photos.length) { const m0 = state.photos[0].meta; if ((m0.w > m0.h) !== (c.width > c.height)) { toast('Mantén la misma orientación que la primera foto.'); return; } }
+  $('#cam-wrap').classList.remove('flash'); void $('#cam-wrap').offsetWidth; $('#cam-wrap').classList.add('flash');
+  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.93));
+  const r = state.live && state.photos.length ? state.live : null;
+  const meta = { source: 'camera', gravity: gravityCam(), overlap: r ? r.overlap : null, inliers: r ? r.inliers : null, shift: r ? r.shift : null, f35: null };
+  const rec = await addPhoto(blob, meta);
+  $('#cap-count').textContent = state.photos.length;
+  const url = URL.createObjectURL(rec.thumb); $('#ghost').src = url; $('#last-thumb').src = url;
+  state.live = null; drawOverlay();
+  await setLiveRef(blob);
+  if (navigator.vibrate) navigator.vibrate(30);
+};
+
+// ---------- procesado ----------
+let procStart = 0;
+$('#btn-process').onclick = () => {
+  if (state.photos.length < 3) { toast('Necesitas al menos 3 fotos.'); return; }
+  const p = state.project;
+  $('#opt-marker').value = p.markerCm || ''; $('#opt-f35').value = p.f35 || ''; $('#opt-loop').checked = !!p.loop;
+  $('#proc-settings').hidden = false; $('#proc-run').hidden = true; go('process');
+};
+function onProgress(m) {
+  if (m.frac != null) $('#proc-fill').style.width = (m.frac * 100).toFixed(1) + '%';
+  if (m.msg) { $('#proc-msg').textContent = m.msg; const l = $('#proc-log'); l.textContent += `[${m.t.toFixed(0)} s] ${m.msg}\n`; l.scrollTop = l.scrollHeight; }
+}
+$('#btn-run').onclick = async () => {
+  if (!workerReady) { toast('El motor aún se está cargando…'); return; }
+  const p = state.project;
+  p.markerCm = parseFloat($('#opt-marker').value) || null; p.f35 = parseFloat($('#opt-f35').value) || null; p.loop = $('#opt-loop').checked;
+  await DB.put('projects', p);
+  const q = { fast: { featDim: 960, denseDim: 480, nfeat: 2500 }, normal: { featDim: 1280, denseDim: 640, nfeat: 4000 }, high: { featDim: 1600, denseDim: 960, nfeat: 6000, maxDisp: 192 } }[$('#opt-quality').value];
+  const f35 = p.f35 || state.photos.find(x => x.meta.f35)?.meta.f35 || null;
+  const opts = { ...q, f35, markerSize: p.markerCm ? p.markerCm / 100 : null, loop: p.loop, dense: $('#opt-dense').checked };
+  $('#proc-settings').hidden = true; $('#proc-run').hidden = false; $('#proc-log').textContent = ''; procStart = Date.now();
+  let wake = null; try { wake = await navigator.wakeLock?.request('screen'); } catch (e) { /* opcional */ }
+  const photos = await DB.photos(p.id);
+  const res = await ask({ type: 'process', blobs: photos.map(x => x.blob), metas: photos.map(x => ({ gravity: x.meta.gravity, f35: x.meta.f35 })), opts });
+  try { wake && wake.release(); } catch (e) { /* */ }
+  if (res.type === 'error') { onProgress({ msg: '❌ ' + res.message, t: (Date.now() - procStart) / 1000 }); toast(res.message, 6000); return; }
+  const n = res.pos.length / 3;
+  await DB.put('results', { projectId: p.id, n, pos: res.posD, col: res.col, cams: res.cams, basis: res.basis, scaled: res.scaled, scaleInfo: res.scaleInfo, nReg: res.nReg, nPhotos: photos.length, upFromSensor: res.upFromSensor, created: Date.now() });
+  p.hasCloud = true; await DB.put('projects', p);
+  onProgress({ msg: `✅ ${n.toLocaleString('es-ES')} puntos · ${res.nReg}/${photos.length} fotos usadas` + (res.scaled ? ` · escala por marcador` : ' · sin escala (usa 📏 en el visor)'), t: (Date.now() - procStart) / 1000, frac: 1 });
+  openViewer();
+};
+
+// ---------- visor ----------
+const V = { renderer: null, scene: null, camera: null, controls: null, points: null, camsObj: null, raf: 0, res: null, picking: false, picks: [], pickObjs: [] };
+$('#btn-view').onclick = openViewer;
+async function openViewer() {
+  const res = await DB.get('results', state.project.id); if (!res) return;
+  V.res = res; go('viewer');
+  const canvas = $('#gl');
+  V.renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
+  V.renderer.setPixelRatio(Math.min(2, devicePixelRatio)); V.renderer.setSize(innerWidth, innerHeight, false);
+  V.scene = new THREE.Scene(); V.scene.background = new THREE.Color(0x111418);
+  V.camera = new THREE.PerspectiveCamera(60, innerWidth / innerHeight, 0.01, 1e5); V.camera.up.set(0, 0, 1);
+  buildCloud();
+  V.controls = new OrbitControls(V.camera, canvas); V.controls.enableDamping = true;
+  frameCloud();
+  const loop = () => { V.raf = requestAnimationFrame(loop); V.controls.update(); V.renderer.render(V.scene, V.camera); };
+  loop();
+  updateInfo();
+}
+function buildCloud() {
+  const res = V.res, n = res.n;
+  if (V.points) { V.scene.remove(V.points); V.points.geometry.dispose(); }
+  const pos = new Float32Array(n * 3); for (let i = 0; i < n * 3; i++) pos[i] = res.pos[i];
+  const col = new Float32Array(n * 3); const lut = new Float32Array(256); for (let i = 0; i < 256; i++) lut[i] = Math.pow(i / 255, 2.2); // sRGB -> lineal
+  for (let i = 0; i < n * 3; i++) col[i] = lut[res.col[i]];
+  const g = new THREE.BufferGeometry(); g.setAttribute('position', new THREE.BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.computeBoundingSphere();
+  V.points = new THREE.Points(g, new THREE.PointsMaterial({ size: parseFloat($('#vw-size').value), sizeAttenuation: false, vertexColors: true }));
+  V.scene.add(V.points);
+  if (V.camsObj) V.scene.remove(V.camsObj);
+  const b = res.basis, cp = [];
+  for (const c of res.cams) if (c) { const d = [c.C[0] - b.o[0], c.C[1] - b.o[1], c.C[2] - b.o[2]]; const dot = (u) => d[0]*u[0] + d[1]*u[1] + d[2]*u[2]; cp.push(dot(b.x) * (res.camScale || 1), dot(b.y) * (res.camScale || 1), dot(b.z) * (res.camScale || 1)); }
+  V.camPos = cp;
+  const cg = new THREE.BufferGeometry(); cg.setAttribute('position', new THREE.Float32BufferAttribute(cp, 3));
+  V.camsObj = new THREE.Group();
+  V.camsObj.add(new THREE.Points(cg, new THREE.PointsMaterial({ size: 8, sizeAttenuation: false, color: 0xffb000 })));
+  V.camsObj.add(new THREE.Line(cg, new THREE.LineBasicMaterial({ color: 0xffb000 })));
+  V.camsObj.visible = !!V.showCams; V.scene.add(V.camsObj);
+}
+function robustCenter() {
+  const p = V.points.geometry.attributes.position.array, n = p.length / 3, step = Math.max(1, Math.floor(n / 20000)), xs = [[], [], []];
+  for (let i = 0; i < n; i += step) for (let a = 0; a < 3; a++) xs[a].push(p[3*i+a]);
+  xs.forEach(a => a.sort((u, v) => u - v));
+  const q = (a, f) => a[Math.floor(f * (a.length - 1))];
+  return { c: new THREE.Vector3(q(xs[0], .5), q(xs[1], .5), q(xs[2], .5)), r: Math.max(q(xs[0], .95) - q(xs[0], .05), q(xs[1], .95) - q(xs[1], .05), q(xs[2], .95) - q(xs[2], .05)) / 2 || 1 };
+}
+function frameCloud() {
+  const { c, r } = robustCenter();
+  V.controls.target.copy(c);
+  // ver la escena desde donde se hicieron las fotos (un poco más atrás y más alto)
+  const cp = V.camPos || [], m = new THREE.Vector3(); let k = 0;
+  for (let i = 0; i < cp.length; i += 3) { m.x += cp[i]; m.y += cp[i+1]; m.z += cp[i+2]; k++; }
+  if (k) { m.divideScalar(k); const d = m.clone().sub(c); if (d.length() < 1e-6) d.set(0, -1, 0); d.normalize();
+    V.camera.position.copy(m).addScaledVector(d, r * 0.6).add(new THREE.Vector3(0, 0, r * 0.35)); }
+  else V.camera.position.set(c.x, c.y - r * 2.2, c.z + r);
+  V.camera.near = r / 1000; V.camera.far = r * 1000; V.camera.updateProjectionMatrix();
+  V.points.material.userData.r = r;
+}
+function updateInfo() {
+  const r = V.res;
+  $('#vw-info').textContent = `${r.n.toLocaleString('es-ES')} puntos · ${r.nReg}/${r.nPhotos} fotos · ` + (r.scaled ? 'unidades: metros, Z arriba' : 'sin escala real (usa 📏)');
+}
+function stopViewer() {
+  cancelAnimationFrame(V.raf);
+  if (V.renderer) { V.renderer.dispose(); V.renderer = null; }
+  if (V.controls) { V.controls.dispose(); V.controls = null; }
+  V.points = null; V.camsObj = null; endPick();
+}
+window.addEventListener('resize', () => { if (!V.renderer) return; V.renderer.setSize(innerWidth, innerHeight, false); V.camera.aspect = innerWidth / innerHeight; V.camera.updateProjectionMatrix(); });
+$('#vw-size').oninput = (e) => { if (V.points) V.points.material.size = parseFloat(e.target.value); };
+$('#vw-cams').onclick = () => { V.showCams = !V.showCams; if (V.camsObj) V.camsObj.visible = V.showCams; };
+const exportName = (ext) => `${safeName(state.project.name)}${V.res.scaled ? '_m' : ''}.${ext}`;
+$('#vw-ply').onclick = () => download(Pipeline.toPLYoriented({ pos: V.res.pos, col: V.res.col }, V.res.scaled ? 'unidades metros, Z arriba' : 'sin escala, Z arriba'), exportName('ply'));
+$('#vw-las').onclick = () => download(Pipeline.toLAS({ pos: V.res.pos, col: V.res.col }), exportName('las'));
+
+// Escala manual: tocar dos puntos y escribir su distancia real
+$('#vw-scale').onclick = () => { V.picking = true; V.picks = []; $('#vw-scale-box').hidden = false; $('#vw-scale-msg').textContent = 'Toca el primer punto en la nube (amplía antes para precisión).'; $('#vw-dist').hidden = true; $('#vw-scale-apply').hidden = true; };
+$('#vw-scale-cancel').onclick = endPick;
+function endPick() { V.picking = false; V.picks = []; if (V.scene) V.pickObjs.forEach(o => V.scene.remove(o)); V.pickObjs = []; $('#vw-scale-box').hidden = true; }
+let downAt = null;
+$('#gl').addEventListener('pointerdown', (e) => { downAt = [e.clientX, e.clientY, Date.now()]; });
+$('#gl').addEventListener('pointerup', (e) => {
+  if (!V.picking || !downAt || Math.hypot(e.clientX - downAt[0], e.clientY - downAt[1]) > 8 || Date.now() - downAt[2] > 500) return;
+  const p = pickPoint(e.clientX, e.clientY); if (!p) { toast('No hay puntos ahí; prueba de nuevo.'); return; }
+  V.picks.push(p);
+  const m = new THREE.Mesh(new THREE.SphereGeometry(V.points.material.userData.r * 0.01, 12, 8), new THREE.MeshBasicMaterial({ color: 0xff3366 }));
+  m.position.copy(p); V.scene.add(m); V.pickObjs.push(m);
+  if (V.picks.length === 1) $('#vw-scale-msg').textContent = 'Ahora toca el segundo punto.';
+  if (V.picks.length === 2) {
+    const d = V.picks[0].distanceTo(V.picks[1]);
+    const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(V.picks), new THREE.LineBasicMaterial({ color: 0xff3366 })); V.scene.add(line); V.pickObjs.push(line);
+    $('#vw-scale-msg').textContent = `Distancia actual: ${d.toFixed(4)} ${V.res.scaled ? 'm' : 'unidades'}. Escribe la distancia real en metros:`;
+    $('#vw-dist').hidden = false; $('#vw-scale-apply').hidden = false; $('#vw-dist').focus(); V.picking = false;
+  }
+});
+function pickPoint(cx, cy) { // punto más cercano al rayo en pantalla (radio 14 px), preferiendo el más próximo a la cámara
+  const pos = V.points.geometry.attributes.position.array, n = pos.length / 3, v = new THREE.Vector3();
+  const w = innerWidth, h = innerHeight, rad = 14; let best = null, bz = Infinity;
+  for (let i = 0; i < n; i++) {
+    v.set(pos[3*i], pos[3*i+1], pos[3*i+2]).project(V.camera);
+    if (v.z < -1 || v.z > 1) continue;
+    const sx = (v.x + 1) / 2 * w, sy = (1 - v.y) / 2 * h;
+    if (Math.abs(sx - cx) > rad || Math.abs(sy - cy) > rad) continue;
+    const dz = v.z + Math.hypot(sx - cx, sy - cy) * 1e-5;
+    if (dz < bz) { bz = dz; best = i; }
+  }
+  return best == null ? null : new THREE.Vector3(pos[3*best], pos[3*best+1], pos[3*best+2]);
+}
+$('#vw-scale-apply').onclick = async () => {
+  const real = parseFloat($('#vw-dist').value); if (!(real > 0)) { toast('Escribe una distancia válida en metros.'); return; }
+  const s = real / V.picks[0].distanceTo(V.picks[1]), r = V.res;
+  for (let i = 0; i < r.pos.length; i++) r.pos[i] *= s;
+  r.basis.o = r.basis.o.map(x => x * s); r.cams = r.cams.map(c => c && { ...c, C: c.C.map(x => x * s) });
+  r.scaled = true; r.scaleInfo = { manual: true, scale: s };
+  await DB.put('results', r); endPick(); buildCloud(); frameCloud(); updateInfo();
+  toast(`Escala aplicada (×${s.toFixed(4)}). Ya puedes exportar en metros.`);
+};
+
+// ---------- arranque ----------
+if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+renderHome();

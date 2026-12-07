@@ -1,0 +1,260 @@
+// Orquestación del proceso completo (se ejecuta en un Web Worker en el móvil; también en Node para pruebas).
+(function (G) {
+  'use strict';
+  const LA = G.LA, Geo = G.Geo, SfM = G.SfM, Dense = G.Dense;
+  const P = {};
+
+  P.resizeRGBA = (src, w, h, maxDim) => {
+    const s = Math.min(1, maxDim / Math.max(w, h));
+    const ow = Math.round(w * s), oh = Math.round(h * s);
+    if (s === 1) return { rgba: src, w, h, s: 1 };
+    const out = new Uint8ClampedArray(ow * oh * 4), r = 1 / s;
+    for (let y = 0; y < oh; y++) for (let x = 0; x < ow; x++) { // media por cajas (antialias)
+      const x0 = Math.floor(x * r), x1 = Math.max(x0 + 1, Math.floor((x + 1) * r)), y0 = Math.floor(y * r), y1 = Math.max(y0 + 1, Math.floor((y + 1) * r));
+      let a = 0, b = 0, c = 0, n = 0;
+      for (let yy = y0; yy < y1 && yy < h; yy++) for (let xx = x0; xx < x1 && xx < w; xx++) { const k = (yy * w + xx) * 4; a += src[k]; b += src[k+1]; c += src[k+2]; n++; }
+      const o = (y * ow + x) * 4; out[o] = a / n; out[o+1] = b / n; out[o+2] = c / n; out[o+3] = 255;
+    }
+    return { rgba: out, w: ow, h: oh, s: ow / w };
+  };
+  P.gray = (rgba, n) => { const g = new Uint8Array(n); for (let i = 0; i < n; i++) g[i] = (rgba[4*i]*77 + rgba[4*i+1]*150 + rgba[4*i+2]*29) >> 8; return g; };
+
+  // Focal en píxeles a partir de la focal equivalente 35 mm (referida a la diagonal)
+  P.focalFrom35 = (f35, w, h) => f35 * Math.hypot(w, h) / 43.27;
+
+  // ---- ArUco (marcador de referencia) ----
+  P.detectMarkers = (cv, gray, w, h) => {
+    const g = new cv.Mat(h, w, cv.CV_8UC1); g.data.set(gray);
+    const dict = cv.getPredefinedDictionary(cv.DICT_4X4_50), params = new cv.aruco_DetectorParameters();
+    try { params.cornerRefinementMethod = 1; } catch (e) {}
+    const ref = new cv.aruco_RefineParameters(10, 3, true), det = new cv.aruco_ArucoDetector(dict, params, ref);
+    const corners = new cv.MatVector(), ids = new cv.Mat(), rej = new cv.MatVector();
+    det.detectMarkers(g, corners, ids, rej);
+    const out = [];
+    const nm = Math.min(ids.data32S ? ids.data32S.length : 0, corners.size());
+    for (let i = 0; i < nm; i++) { const c = corners.get(i); if (c && c.data32F && c.data32F.length === 8) out.push({ id: ids.data32S[i], c: Array.from(c.data32F) }); }
+    [g, dict, params, ref, det, corners, ids, rej].forEach(m => { try { m.delete(); } catch (e) {} });
+    return out;
+  };
+
+  // Escala a partir de marcadores detectados en ≥2 vistas registradas
+  P.markerScale = (markers, cams, K, sideMeters) => {
+    const byId = new Map();
+    markers.forEach((list, im) => { if (!cams[im]) return; for (const m of list) { if (!byId.has(m.id)) byId.set(m.id, []); byId.get(m.id).push({ im, c: m.c }); } });
+    const sides = [], found = [];
+    for (const [id, views] of byId) {
+      if (views.length < 2) continue;
+      const X = [0, 1, 2, 3].map(k => Geo.triangulate(views.map(v => ({ R: cams[v.im].R, t: cams[v.im].t, x: [(v.c[2*k] - K.cx) / K.f, (v.c[2*k+1] - K.cy) / K.f] }))));
+      if (X.some(x => !x)) continue;
+      for (let k = 0; k < 4; k++) sides.push(LA.norm(LA.sub(X[k], X[(k + 1) % 4])));
+      found.push({ id, views: views.length, corners: X });
+    }
+    if (!sides.length) return null;
+    sides.sort((a, b) => a - b);
+    const med = sides[sides.length >> 1];
+    return { scale: sideMeters / med, markers: found, spread: (sides[sides.length - 1] - sides[0]) / med };
+  };
+
+  P.applyScale = (rec, cloud, s) => {
+    for (const c of rec.cams) if (c) c.t = LA.scale(c.t, s);
+    for (const p of rec.points.values()) p.X = LA.scale(p.X, s);
+    if (cloud) for (let i = 0; i < cloud.pos.length; i++) cloud.pos[i] *= s;
+  };
+
+  // ---- Proceso completo ----
+  // src: { count, load(i, maxDim) -> Promise<{rgba,w,h}>, meta(i) -> {f35?, gravity?[3] (cámara)} }
+  // opts: {featDim, denseDim, f35, markerSize(m), dense, window, loop, maxPairs, voxelRel, minVotes}
+  P.run = async (cv, src, opts = {}, progress = () => {}) => {
+    const t0 = Date.now();
+    const featDim = opts.featDim || 1280, denseDim = opts.denseDim || 640;
+    const N = src.count;
+    if (N < 2) throw new Error('Se necesitan al menos 2 fotos.');
+    const log = (msg, frac) => progress({ msg, frac, t: (Date.now() - t0) / 1000 });
+    const tick = () => new Promise(r => setTimeout(r, 0));
+    // 1) rasgos (las imágenes no se guardan en memoria: solo rasgos + miniatura para color)
+    const feats = [], markers = [], thumbs = [];
+    let W = 0, H = 0;
+    for (let i = 0; i < N; i++) {
+      const im = await src.load(i, featDim);
+      const r = P.resizeRGBA(im.rgba, im.w, im.h, featDim); r.gray = P.gray(r.rgba, r.w * r.h);
+      if (i === 0) { W = r.w; H = r.h; }
+      else if (r.w !== W || r.h !== H) throw new Error(`La foto ${i + 1} tiene otra resolución u orientación. Usa todas en la misma orientación.`);
+      feats.push(SfM.extractFeatures(cv, r.gray, r.w, r.h, opts.nfeat || 4000));
+      markers.push(opts.markerSize ? P.detectMarkers(cv, r.gray, r.w, r.h) : []);
+      const th = P.resizeRGBA(r.rgba, r.w, r.h, 320); thumbs.push(th);
+      log(`Foto ${i + 1}/${N}: ${feats[i].n} puntos característicos${markers[i].length ? `, ${markers[i].length} marcador(es)` : ''}`, 0.02 + 0.2 * (i + 1) / N);
+      await tick();
+    }
+    const meta0 = src.meta ? src.meta(0) : {};
+    const f35 = opts.f35 || meta0.f35 || 26;
+    const K = { f: P.focalFrom35(f35, W, H), cx: W / 2, cy: H / 2 };
+    log(`Focal inicial: ${f35.toFixed(1)} mm eq. → ${K.f.toFixed(0)} px`);
+    // 2) emparejar vecinos en la secuencia (+ cierre de bucle opcional)
+    const pairs = [], win = opts.window || 4, cand = [];
+    for (let i = 0; i < N; i++) for (let j = i + 1; j <= Math.min(N - 1, i + win); j++) cand.push([i, j]);
+    if (opts.loop && N > 2 * win) for (let i = 0; i < win; i++) for (let j = N - win; j < N; j++) if (j - i > win) cand.push([i, j]);
+    for (let c = 0; c < cand.length; c++) {
+      const [i, j] = cand[c];
+      const m = SfM.matchFeatures(cv, feats[i], feats[j]);
+      const v = SfM.verifyPair(feats[i], feats[j], m, K);
+      if (v) { v.i = i; v.j = j; pairs.push(v); }
+      log(`Emparejando ${i + 1}↔${j + 1}: ${v ? v.matches.length : 0} correspondencias válidas`, 0.22 + 0.2 * (c + 1) / cand.length);
+      if (c % 2 === 0) await tick();
+    }
+    // 3) SfM
+    const colorsAt = (im, u, v) => { const r = thumbs[im], x = Math.min(r.w - 1, Math.round(u * r.w / W)), y = Math.min(r.h - 1, Math.round(v * r.h / H)), k = (y * r.w + x) * 4; return [r.rgba[k], r.rgba[k+1], r.rgba[k+2]]; };
+    const rec = await SfM.reconstruct(cv, feats, pairs, K, colorsAt, (m) => log(m), { onStep: tick, progress: (f) => log(null, 0.42 + 0.18 * f) });
+    const nReg = rec.cams.filter(Boolean).length;
+    const unused = []; rec.cams.forEach((c, i) => { if (!c) unused.push(i + 1); });
+    log(`Cámaras registradas: ${nReg}/${N}, puntos dispersos: ${rec.points.size}` + (unused.length ? `. Fotos sin usar (no conectan con el resto): ${unused.join(', ')}` : ''), 0.6);
+    // 4) Denso
+    let cloud = null;
+    const depths = [];
+    for (const p of rec.points.values()) for (const [im] of rec.tracks[p.track]) if (rec.cams[im]) { depths.push(Geo.toCam(rec.cams[im].R, rec.cams[im].t, p.X)[2]); break; }
+    depths.sort((a, b) => a - b);
+    const medDepth = depths[depths.length >> 1] || 1;
+    if (opts.dense !== false) {
+      const cache = new Map();
+      const getDense = async (i) => {
+        if (cache.has(i)) return cache.get(i);
+        const im = await src.load(i, Math.max(featDim, denseDim));
+        const r0 = P.resizeRGBA(im.rgba, im.w, im.h, featDim), d = P.resizeRGBA(r0.rgba, r0.w, r0.h, denseDim);
+        d.gray = P.gray(d.rgba, d.w * d.h);
+        cache.set(i, d); if (cache.size > 3) cache.delete(cache.keys().next().value);
+        return d;
+      };
+      const dW = Math.round(W * Math.min(1, denseDim / Math.max(W, H)));
+      const Kd = { f: rec.K.f * dW / W, cx: rec.K.cx * dW / W, cy: rec.K.cy * dW / W };
+      // pares densos: para cada cámara, vecino con relación base/profundidad cercana a la objetivo
+      const dpairs = [];
+      for (let i = 0; i < N; i++) {
+        if (!rec.cams[i]) continue; let best = null, bs = Infinity;
+        for (let j = i + 1; j < Math.min(N, i + 6); j++) {
+          if (!rec.cams[j]) continue;
+          const B = LA.norm(LA.sub(Geo.center(rec.cams[i].R, rec.cams[i].t), Geo.center(rec.cams[j].R, rec.cams[j].t)));
+          const ratio = B / medDepth;
+          const zi = LA.mtv3(rec.cams[i].R, [0, 0, 1]), zj = LA.mtv3(rec.cams[j].R, [0, 0, 1]);
+          const ang = Math.acos(Math.min(1, LA.dot(zi, zj))) * 180 / Math.PI;
+          if (ratio < 0.02 || ratio > 0.5 || ang > 40) continue;
+          const sc = Math.abs(Math.log(ratio / (opts.targetRatio || 0.1)));
+          if (sc < bs) { bs = sc; best = j; }
+        }
+        if (best !== null) dpairs.push([i, best]);
+      }
+      if (opts.maxPairs && dpairs.length > opts.maxPairs) { const st = dpairs.length / opts.maxPairs; const sel = []; for (let k = 0; k < opts.maxPairs; k++) sel.push(dpairs[Math.floor(k * st)]); dpairs.splice(0, dpairs.length, ...sel); }
+      // profundidades por cámara desde los puntos dispersos
+      const zsBy = rec.cams.map(() => []);
+      for (const p of rec.points.values()) for (const [im] of rec.tracks[p.track]) if (rec.cams[im]) { const z = Geo.toCam(rec.cams[im].R, rec.cams[im].t, p.X)[2]; if (z > 0) zsBy[im].push(z); }
+      const chunks = [];
+      for (let q = 0; q < dpairs.length; q++) {
+        const [i, j] = dpairs[q];
+        const zs = zsBy[i].sort((a, b) => a - b);
+        if (zs.length < 20) continue;
+        const zr = [zs[Math.floor(zs.length * 0.02)] * 0.8, zs[Math.floor(zs.length * 0.98)] * 1.25];
+        const r = Dense.pair(await getDense(i), await getDense(j), rec.cams[i], rec.cams[j], Kd, zr, { maxDisp: opts.maxDisp || 128 });
+        chunks.push(r.points);
+        log(`Mapa de profundidad ${q + 1}/${dpairs.length} (fotos ${i + 1}–${j + 1}): ${(r.points.length / 6) | 0} puntos`, 0.6 + 0.35 * (q + 1) / dpairs.length);
+        await tick();
+      }
+      const voxel = medDepth * (opts.voxelRel || 0.003);
+      cloud = Dense.voxelFuse(chunks, voxel, dpairs.length >= 3 ? (opts.minVotes || 2) : 1);
+      log(`Nube densa fusionada: ${cloud.pos.length / 3} puntos`, 0.97);
+    }
+    const sparse = { pos: [], col: [] };
+    for (const p of rec.points.values()) { sparse.pos.push(...p.X); sparse.col.push(...p.color); }
+    sparse.pos = Float32Array.from(sparse.pos); sparse.col = Uint8Array.from(sparse.col);
+    // 5) escala por marcador
+    let scaleInfo = null;
+    if (opts.markerSize) {
+      scaleInfo = P.markerScale(markers, rec.cams, rec.K, opts.markerSize);
+      if (scaleInfo) { P.applyScale(rec, cloud, scaleInfo.scale); for (let i = 0; i < sparse.pos.length; i++) sparse.pos[i] *= scaleInfo.scale;
+        for (const m of scaleInfo.markers) m.corners = m.corners.map(c => LA.scale(c, scaleInfo.scale));
+        log(`Escala fijada con ${scaleInfo.markers.length} marcador(es): unidades en metros`); }
+      else log('No se encontró el marcador en al menos 2 fotos registradas: la nube queda sin escala real.');
+    }
+    // 6) vertical: gravedad del acelerómetro si existe; si no, el "arriba" medio de las cámaras
+    let up = [0, 0, 0], nUp = 0;
+    rec.cams.forEach((c, i) => { if (!c) return; const g = src.meta ? (src.meta(i) || {}).gravity : null;
+      const u = g ? LA.normalize(g) : [0, -1, 0]; const w = LA.mtv3(c.R, u); up = LA.add(up, w); nUp += g ? 1 : 0; });
+    up = LA.normalize(up);
+    const cams = rec.cams.map((c, i) => c ? { i, R: Array.from(c.R), t: Array.from(c.t), C: Geo.center(c.R, c.t) } : null);
+    log(`Terminado en ${((Date.now() - t0) / 1000).toFixed(1)} s`, 1);
+    return { cloud: cloud || sparse, sparse, cams, K: { ...rec.K, w: W, h: H }, scaled: !!scaleInfo, scaleInfo, nReg, up, upFromSensor: nUp > 0 };
+  };
+
+  // PLY binario (little endian) con color
+  P.toPLY = (cloud) => {
+    const n = cloud.pos.length / 3;
+    const header = `ply\nformat binary_little_endian 1.0\ncomment generado con NubeMovil\nelement vertex ${n}\nproperty float x\nproperty float y\nproperty float z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n`;
+    const hb = new TextEncoder().encode(header), buf = new ArrayBuffer(hb.length + n * 15), dv = new DataView(buf);
+    new Uint8Array(buf).set(hb); let o = hb.length;
+    for (let i = 0; i < n; i++) {
+      // convertir a Y arriba / Z hacia el observador (convención habitual en visores): (x, -y, -z)
+      dv.setFloat32(o, cloud.pos[3*i], true); dv.setFloat32(o + 4, -cloud.pos[3*i+1], true); dv.setFloat32(o + 8, -cloud.pos[3*i+2], true);
+      dv.setUint8(o + 12, cloud.col[3*i]); dv.setUint8(o + 13, cloud.col[3*i+1]); dv.setUint8(o + 14, cloud.col[3*i+2]); o += 15;
+    }
+    return buf;
+  };
+
+  G.Pipeline = P;
+})(typeof self !== 'undefined' ? self : globalThis);
+
+// ---- Exportación con orientación Z arriba (gravedad) ----
+(function (G) {
+  'use strict';
+  const LA = G.LA, P = G.Pipeline;
+  // Devuelve posiciones Float64 en un sistema: Z = arriba, X = dirección de avance de la primera cámara, origen = primera cámara
+  P.orient = (res) => {
+    const z = LA.normalize(res.up);
+    const c0 = res.cams.find(Boolean);
+    const xcam = [c0.R[0], c0.R[1], c0.R[2]]; // eje x de la cámara en el mundo
+    const x = LA.normalize(LA.sub(xcam, LA.scale(z, LA.dot(xcam, z)))), y = LA.cross(z, x);
+    const o = c0.C, pos = res.cloud.pos, n = pos.length / 3, out = new Float64Array(n * 3);
+    for (let i = 0; i < n; i++) {
+      const d = [pos[3*i] - o[0], pos[3*i+1] - o[1], pos[3*i+2] - o[2]];
+      out[3*i] = LA.dot(d, x); out[3*i+1] = LA.dot(d, y); out[3*i+2] = LA.dot(d, z);
+    }
+    return { pos: out, col: res.cloud.col, basis: { x, y, z, o } };
+  };
+
+  P.toPLYoriented = (oc, comment = '') => {
+    const n = oc.pos.length / 3;
+    const header = `ply\nformat binary_little_endian 1.0\ncomment NubeMovil ${comment}\nelement vertex ${n}\nproperty double x\nproperty double y\nproperty double z\nproperty uchar red\nproperty uchar green\nproperty uchar blue\nend_header\n`;
+    const hb = new TextEncoder().encode(header), buf = new ArrayBuffer(hb.length + n * 27), dv = new DataView(buf);
+    new Uint8Array(buf).set(hb); let o = hb.length;
+    for (let i = 0; i < n; i++) {
+      dv.setFloat64(o, oc.pos[3*i], true); dv.setFloat64(o + 8, oc.pos[3*i+1], true); dv.setFloat64(o + 16, oc.pos[3*i+2], true);
+      dv.setUint8(o + 24, oc.col[3*i]); dv.setUint8(o + 25, oc.col[3*i+1]); dv.setUint8(o + 26, oc.col[3*i+2]); o += 27;
+    }
+    return buf;
+  };
+
+  // LAS 1.2, formato de punto 2 (XYZ + RGB)
+  P.toLAS = (oc) => {
+    const n = oc.pos.length / 3, HS = 227, PR = 26;
+    const buf = new ArrayBuffer(HS + n * PR), dv = new DataView(buf), u8 = new Uint8Array(buf);
+    const min = [Infinity, Infinity, Infinity], max = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < n; i++) for (let a = 0; a < 3; a++) { const v = oc.pos[3*i+a]; if (v < min[a]) min[a] = v; if (v > max[a]) max[a] = v; }
+    if (!n) { min.fill(0); max.fill(0); }
+    const sc = 0.0001, off = min.map(v => Math.floor(v));
+    u8.set(new TextEncoder().encode('LASF'), 0);
+    dv.setUint8(24, 1); dv.setUint8(25, 2);
+    u8.set(new TextEncoder().encode('NubeMovil'), 26);
+    u8.set(new TextEncoder().encode('NubeMovil PWA'), 58);
+    const d = new Date(), doy = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 864e5);
+    dv.setUint16(90, doy, true); dv.setUint16(92, d.getFullYear(), true);
+    dv.setUint16(94, HS, true); dv.setUint32(96, HS, true); dv.setUint32(100, 0, true);
+    dv.setUint8(104, 2); dv.setUint16(105, PR, true); dv.setUint32(107, n, true); dv.setUint32(111, n, true);
+    for (let a = 0; a < 3; a++) { dv.setFloat64(131 + 8*a, sc, true); dv.setFloat64(155 + 8*a, off[a], true); }
+    dv.setFloat64(179, max[0], true); dv.setFloat64(187, min[0], true); dv.setFloat64(195, max[1], true); dv.setFloat64(203, min[1], true);
+    dv.setFloat64(211, max[2], true); dv.setFloat64(219, min[2], true);
+    let o = HS;
+    for (let i = 0; i < n; i++) {
+      for (let a = 0; a < 3; a++) dv.setInt32(o + 4*a, Math.round((oc.pos[3*i+a] - off[a]) / sc), true);
+      dv.setUint16(o + 12, 0, true); dv.setUint8(o + 14, 0x09); dv.setUint8(o + 15, 1); dv.setInt8(o + 16, 0); dv.setUint8(o + 17, 0); dv.setUint16(o + 18, 0, true);
+      dv.setUint16(o + 20, oc.col[3*i] * 257, true); dv.setUint16(o + 22, oc.col[3*i+1] * 257, true); dv.setUint16(o + 24, oc.col[3*i+2] * 257, true);
+      o += PR;
+    }
+    return buf;
+  };
+})(typeof self !== 'undefined' ? self : globalThis);

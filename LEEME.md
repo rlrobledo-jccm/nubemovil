@@ -1,0 +1,78 @@
+# NubeMóvil
+
+Web app instalable (PWA) que **captura una secuencia de fotos con solape y genera una nube de puntos 3D en el propio móvil**. No se usa ningún servidor: las fotos, el cálculo y la nube se quedan en el teléfono. Funciona en Android (Chrome) y en iPhone (Safari 16.4 o posterior).
+
+## Qué hace
+
+1. **Captura guiada.** En la pantalla de cámara se ve la foto anterior en semitransparente y, encima, su contorno proyectado sobre lo que ves ahora. Una barra indica el % de solape con la foto anterior, calculado en tiempo real emparejando puntos característicos:
+   - **verde** entre 60 % y 85 %, y además te has desplazado;
+   - **ámbar** si el solape es justo o si apenas te has movido;
+   - **rojo** si el solape es insuficiente.
+
+   Con cada foto se guarda el solape medido y la gravedad del acelerómetro. Las miniaturas del levantamiento muestran ese solape con un color.
+2. **Importar fotos** de la galería. Se lee la focal del EXIF.
+3. **Generar nube.** Todo el cálculo ocurre en el móvil, en segundo plano:
+   - Puntos característicos ORB (OpenCV en WebAssembly) y emparejamiento con las 4 fotos siguientes. Con «recorrido cerrado», también se empareja el final con el principio.
+   - Matriz esencial con RANSAC, pose inicial, registro incremental con PnP y triangulación.
+   - **Ajuste de haces** (Levenberg–Marquardt con complemento de Schur). Reajusta poses, puntos y la **focal**, así que la cámara queda autocalibrada. Es local durante el registro y global en hitos y al final, para que escale a cientos de fotos.
+   - **Nube densa**:
+     1. Para cada foto se elige una vecina con una relación base/profundidad de aproximadamente 0,1.
+     2. Las dos fotos se rectifican y se calcula la disparidad con SGM (census 5×5, 4 caminos, comprobación izquierda-derecha y filtro de motas).
+     3. Los mapas de disparidad se reproyectan en 3D y se fusionan por vóxeles. Se exige que cada punto aparezca en al menos 2 pares.
+   - **Escala:** si hay marcadores ArUco impresos de lado conocido, se detectan en todas las fotos, se triangulan sus esquinas y se fija la escala en metros.
+   - **Vertical:** la nube se exporta con Z hacia arriba, según la gravedad medida al disparar. En fotos importadas se usa la vertical media de las cámaras.
+4. **Visor 3D** (táctil): tamaño de punto, posiciones de cámara y **escala manual con dos puntos**. Tocas dos puntos de la nube y escribes la distancia real entre ellos.
+5. **Exportar** en **PLY** binario (doble precisión, RGB) y en **LAS 1.2** (formato de punto 2, RGB, resolución de 0,1 mm), listos para CloudCompare, QGIS, LAStools, etc. El origen es la primera foto, Z apunta arriba y las unidades son metros si hay escala.
+
+## Cómo capturar para que la nube salga con poca distorsión
+
+- **Desplázate, no gires.** Entre foto y foto, da 1 o 2 pasos de lado o alrededor del objeto. Girar sobre ti mismo no da profundidad.
+- **Mantén un solape del 60 al 85 %**, con la barra en verde.
+- **Usa siempre la misma orientación** (todas en vertical o todas en horizontal) y **no hagas zoom**.
+- **Escala:** imprime marcadores en `markers.html` y mide el lado negro con una regla. Colócalos planos y rígidos, de forma que cada uno se vea en varias fotos. Con varios marcadores repartidos, la escala es más robusta. Al procesar, indica el lado en cm.
+- **Recorridos largos** (por ejemplo, una parcela): camina de forma continua y saca una foto cada 1 o 2 pasos. Si cierras la vuelta, termina viendo lo mismo que al principio y marca «recorrido cerrado».
+- **Evita** superficies lisas sin textura, reflejos y elementos que se muevan (ramas con viento, personas).
+- Si alguna foto no conecta con el resto, la app la descarta y lo indica en el registro del procesado.
+
+## Calidad y tiempos
+
+Pruebas con escenas sintéticas de verdad conocida (incluidas en `pruebas/`), en Chrome de escritorio:
+
+| Secuencia | Fotos registradas | Error de reproyección | Error de escala | Focal autocalibrada | Error de la nube densa (mediana / p90) | Tiempo |
+|---|---|---|---|---|---|---|
+| 8 fotos, escena a unos 8 m | 8/8 | 0,64 px | < 0,5 % | 764,7 px (real: 768) | 2,3 cm / 7 cm | 33 s |
+| 30 fotos, recorrido de 9 m | 30/30 | 0,67 px | 0,3 % (cámaras a ±5 mm) | 769,2 px (real: 768) | 3,0 cm / 8,6 cm | 147 s |
+
+En un móvil de gama media, cuenta con entre 2 y 4 veces más tiempo que en esas pruebas. Calidad «Rápida» sirve para una vista previa y «Alta» aumenta la resolución de la nube densa. Mantén la app abierta y la pantalla encendida mientras calcula: se pide el bloqueo de pantalla automáticamente cuando el navegador lo permite.
+
+## Instalar en el móvil
+
+La cámara del navegador **solo funciona con HTTPS**, así que hay que alojar esta carpeta en una web estática. No necesita servidor de cálculo. Opciones gratuitas:
+
+- **Netlify Drop:** entra en https://app.netlify.com/drop y arrastra la carpeta `nubemovil`. En unos segundos te da una URL https.
+- **GitHub Pages:** sube la carpeta a un repositorio y activa Pages.
+- **Cloudflare Pages**, **Vercel** o cualquier hosting estático.
+
+Después, abre la URL en el móvil y usa «Añadir a pantalla de inicio». La primera vez se descarga el motor (unos 14 MB) y a partir de ahí **funciona sin conexión**, también en el campo.
+
+Para probar en local desde un PC: `python3 -m http.server 8000` dentro de la carpeta y abre `http://localhost:8000`. La importación y el procesado funcionan; la cámara del móvil necesita HTTPS.
+
+## Estructura
+
+```
+index.html, css/, js/app.js     interfaz (captura, procesado, visor three.js)
+js/worker.js                    cálculo en segundo plano (OpenCV.js + pipeline)
+js/sfm.js                       rasgos, emparejamiento, SfM incremental y ajuste de haces
+js/geometry.js, js/linalg.js    geometría de dos vistas, triangulación y álgebra lineal
+js/dense.js                     rectificación, SGM y fusión
+js/pipeline.js                  orquestación, marcadores, exportación PLY/LAS
+markers.html                    hoja imprimible de marcadores ArUco 4×4
+sw.js, manifest.webmanifest     modo sin conexión e instalación
+vendor/                         OpenCV.js 5.0 y three.js r170
+```
+
+## Limitaciones conocidas
+
+- La precisión depende de la captura. Con fotos de 1280 px, la nube densa se calcula a 640 px en calidad normal y a 960 px en calidad alta.
+- El cierre de bucle solo empareja el principio con el final del recorrido. Si pasas varias veces por el mismo sitio en momentos distintos, la deriva acumulada no se corrige del todo.
+- Las fotos se toman del vídeo de la cámara (hasta 1920×1440), no del sensor completo. Así todas las fotos tienen la misma geometría, y la focal se autocalibra.

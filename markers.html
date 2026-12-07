@@ -1,0 +1,37 @@
+<!DOCTYPE html>
+<html lang="es"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Marcadores de escala – NubeMóvil</title>
+<style>
+ body { font: 15px system-ui, sans-serif; margin: 16px; color: #17221b; }
+ .ctrl { display: flex; gap: 12px; flex-wrap: wrap; align-items: end; margin-bottom: 12px; }
+ label { display: flex; flex-direction: column; font-size: 13px; } input { font: inherit; padding: 6px; width: 110px; }
+ button { font: inherit; padding: 8px 14px; border: 0; border-radius: 10px; background: #1f7a4d; color: #fff; }
+ #sheet { display: flex; flex-wrap: wrap; gap: 8mm; }
+ .m { text-align: center; font-size: 11px; break-inside: avoid; }
+ .m svg { display: block; margin-bottom: 2mm; }
+ @media print { .ctrl, .note { display: none; } body { margin: 0; } @page { margin: 10mm; } }
+</style></head><body>
+<div class="ctrl">
+ <label>Lado del cuadrado negro (cm)<input id="side" type="number" value="10" step="0.5" min="2"></label>
+ <label>Desde el id<input id="from" type="number" value="0" min="0" max="23"></label>
+ <label>Cantidad<input id="count" type="number" value="4" min="1" max="24"></label>
+ <button onclick="print()">🖨️ Imprimir</button>
+ <a href="index.html">‹ Volver</a>
+</div>
+<p class="note">Imprime al <b>100 % (sin «ajustar a página»)</b> y <b>mide con una regla</b> el lado negro: ese es el valor a introducir en la app. Pega cada marcador sobre una superficie plana y rígida (cartón pluma, tablilla). Diccionario ArUco 4×4_50.</p>
+<div id="sheet"></div>
+<script src="js/aruco4x4.js"></script>
+<script>
+function draw() {
+  const side = parseFloat(document.getElementById('side').value) || 10, from = +document.getElementById('from').value, n = +document.getElementById('count').value;
+  const cell = side / 6, quiet = cell; // borde blanco de 1 celda
+  const sheet = document.getElementById('sheet'); sheet.innerHTML = '';
+  for (let id = from; id < Math.min(24, from + n); id++) {
+    const bits = self.ARUCO_4X4[id]; let rects = '';
+    for (let y = 0; y < 6; y++) for (let x = 0; x < 6; x++) if (bits[y * 6 + x] === '0') rects += `<rect x="${x + 1}" y="${y + 1}" width="1.02" height="1.02"/>`;
+    const tot = side + 2 * quiet;
+    sheet.insertAdjacentHTML('beforeend', `<div class="m"><svg width="${tot}cm" height="${tot}cm" viewBox="0 0 8 8" shape-rendering="crispEdges"><rect width="8" height="8" fill="#fff" stroke="#bbb" stroke-width="0.02"/><g fill="#000">${rects}</g></svg>id ${id} · lado ${side} cm</div>`);
+  }
+}
+['side', 'from', 'count'].forEach(i => document.getElementById(i).addEventListener('input', draw)); draw();
+</script></body></html>

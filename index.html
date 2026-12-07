@@ -1,0 +1,132 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
+<meta name="theme-color" content="#0f1a14">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>NubeMóvil – nube de puntos con fotos</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/style.css">
+<script type="importmap">{ "imports": { "three": "./vendor/three.module.min.js" } }</script>
+</head>
+<body>
+
+<!-- Inicio -->
+<section id="v-home" class="view active">
+  <header><h1>NubeMóvil</h1><p class="sub">Nube de puntos 3D a partir de una secuencia de fotos con solape. Todo se calcula en este móvil.</p></header>
+  <div class="row"><button id="btn-new" class="primary">＋ Nuevo levantamiento</button></div>
+  <h2>Levantamientos</h2>
+  <ul id="project-list" class="list"></ul>
+  <div class="row small">
+    <a href="markers.html" class="btn ghost">🖨️ Imprimir marcadores de escala</a>
+    <button id="btn-help" class="ghost">❓ Cómo capturar</button>
+  </div>
+  <p class="foot" id="engine-status">Cargando motor de cálculo…</p>
+</section>
+
+<!-- Proyecto -->
+<section id="v-project" class="view">
+  <header class="bar"><button class="back" data-go="home">‹</button><h1 id="p-name">Levantamiento</h1><button id="p-rename" class="ghost small">✎</button></header>
+  <div class="stats" id="p-stats"></div>
+  <div class="row wrap">
+    <button id="btn-capture" class="primary">📷 Capturar</button>
+    <label class="btn">🖼️ Importar fotos<input id="file-import" type="file" accept="image/*" multiple hidden></label>
+    <button id="btn-process" class="accent">⚙️ Generar nube</button>
+    <button id="btn-view" class="ghost" disabled>🧊 Ver nube</button>
+  </div>
+  <div id="photo-grid" class="grid"></div>
+  <div class="row small"><button id="btn-del-project" class="danger ghost">Borrar levantamiento</button></div>
+</section>
+
+<!-- Captura -->
+<section id="v-capture" class="view dark">
+  <div id="cam-wrap">
+    <video id="video" playsinline muted autoplay></video>
+    <img id="ghost" alt="">
+    <canvas id="overlay"></canvas>
+  </div>
+  <div id="cam-top">
+    <button class="back round" id="cap-close">✕</button>
+    <div id="ov-box"><div id="ov-bar"><div id="ov-fill"></div><div class="tick t60"></div><div class="tick t85"></div></div><div id="ov-text">Primera foto: encuadra la escena</div></div>
+    <button class="round" id="ghost-toggle" title="Fantasma de la foto anterior">👻</button>
+  </div>
+  <div id="cam-bottom">
+    <div id="cap-count">0</div>
+    <button id="shutter" aria-label="Disparar"></button>
+    <img id="last-thumb" alt="">
+  </div>
+</section>
+
+<!-- Procesado -->
+<section id="v-process" class="view">
+  <header class="bar"><button class="back" data-go="project">‹</button><h1>Generar nube</h1></header>
+  <div id="proc-settings" class="card">
+    <label>Calidad
+      <select id="opt-quality">
+        <option value="fast">Rápida (vista previa)</option>
+        <option value="normal" selected>Normal</option>
+        <option value="high">Alta (lenta)</option>
+      </select></label>
+    <label>Lado del marcador impreso (cm, parte negra) <input id="opt-marker" type="number" inputmode="decimal" step="0.1" min="0" placeholder="vacío = sin marcador"></label>
+    <label>Focal equivalente 35 mm <input id="opt-f35" type="number" inputmode="decimal" step="0.5" min="10" max="200" placeholder="auto (EXIF o 26)"></label>
+    <label class="check"><input id="opt-loop" type="checkbox"> Recorrido cerrado (la última foto vuelve a ver la primera)</label>
+    <label class="check"><input id="opt-dense" type="checkbox" checked> Nube densa (si no, solo puntos dispersos)</label>
+    <button id="btn-run" class="primary">Empezar</button>
+    <p class="hint">Mantén la pantalla encendida y la app abierta durante el cálculo.</p>
+  </div>
+  <div id="proc-run" class="card" hidden>
+    <div class="progress"><div id="proc-fill"></div></div>
+    <p id="proc-msg">Preparando…</p>
+    <pre id="proc-log"></pre>
+  </div>
+</section>
+
+<!-- Visor -->
+<section id="v-viewer" class="view dark">
+  <canvas id="gl"></canvas>
+  <div id="vw-top">
+    <button class="back round" data-go="project">‹</button>
+    <div id="vw-info"></div>
+  </div>
+  <div id="vw-panel">
+    <div class="row wrap">
+      <button id="vw-ply">⬇ PLY</button>
+      <button id="vw-las">⬇ LAS</button>
+      <button id="vw-scale">📏 Escalar con 2 puntos</button>
+      <button id="vw-cams">🎥 Cámaras</button>
+    </div>
+    <label class="inline">Tamaño de punto <input id="vw-size" type="range" min="1" max="8" step="0.5" value="2"></label>
+    <div id="vw-scale-box" hidden>
+      <p id="vw-scale-msg">Toca el primer punto en la nube.</p>
+      <div class="row"><input id="vw-dist" type="number" inputmode="decimal" step="0.001" placeholder="distancia real (m)" hidden><button id="vw-scale-apply" class="primary" hidden>Aplicar</button><button id="vw-scale-cancel" class="ghost">Cancelar</button></div>
+    </div>
+  </div>
+</section>
+
+<!-- Ayuda -->
+<dialog id="help">
+  <h2>Cómo capturar para poca distorsión</h2>
+  <ol>
+    <li><b>Muévete, no gires.</b> Entre foto y foto desplázate 1 o 2 pasos de lado (o alrededor del objeto). Girar sobre ti mismo no da profundidad.</li>
+    <li><b>Solape 60–85 %.</b> El indicador superior debe estar en verde. El contorno dibujado es la foto anterior vista desde donde estás.</li>
+    <li><b>Misma orientación</b> (todas en vertical o todas en horizontal) y sin zoom.</li>
+    <li><b>Escala:</b> coloca uno o varios marcadores impresos en la escena (planos, bien visibles en varias fotos) e indica su lado al procesar. También puedes escalar después marcando dos puntos de distancia conocida.</li>
+    <li><b>Recorridos largos:</b> camina de forma continua; para cerrar una vuelta, termina viendo lo mismo que al principio y marca «recorrido cerrado».</li>
+    <li>Evita superficies lisas sin textura, reflejos y elementos que se muevan (ramas con viento, personas).</li>
+  </ol>
+  <form method="dialog"><button class="primary">Entendido</button></form>
+</dialog>
+
+<div id="toast" hidden></div>
+
+<script src="js/linalg.js"></script>
+<script src="js/geometry.js"></script>
+<script src="js/pipeline.js"></script>
+<script src="js/exif.js"></script>
+<script src="js/db.js"></script>
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
