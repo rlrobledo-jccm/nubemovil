@@ -376,24 +376,36 @@ function drawOverlay() {
   ctx.fillStyle = 'rgba(47,191,113,0.12)';
   ctx.beginPath(); r.corners.forEach(([x, y], i) => (i ? ctx.lineTo : ctx.moveTo).call(ctx, x * o.width, y * o.height)); ctx.closePath(); ctx.fill(); ctx.stroke();
 }
-$('#shutter').onclick = async () => {
+let lostArmed = 0;
+$('#shutter').onclick = () => shoot(false);
+async function shoot(force) {
   const v = $('#video'); if (!v.videoWidth) return;
   const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
   c.getContext('2d').drawImage(v, 0, 0);
   if (state.photos.length) { const m0 = state.photos[0].meta; if ((m0.w > m0.h) !== (c.width > c.height)) { toast('Mantén la misma orientación que la primera foto.'); return; } }
+  // Sin zona común con la foto anterior: la foto quedaría suelta y la nube se partiría en tramos.
+  // Se pide un segundo toque para dispararla igualmente.
+  if (!force && state.photos.length && state.live && (state.live.inliers < 15 || state.live.overlap < 0.15)) {
+    if (!lostArmed || Date.now() - lostArmed > 4000) {
+      lostArmed = Date.now(); if (navigator.vibrate) navigator.vibrate([60, 60, 60]);
+      toast('⚠️ Esta foto no solapa con la anterior y la nube se cortaría aquí. Vuelve atrás hasta ver verde, o toca otra vez para dispararla igualmente.', 4500);
+      return;
+    }
+  }
+  lostArmed = 0;
   $('#cam-wrap').classList.remove('flash'); void $('#cam-wrap').offsetWidth; $('#cam-wrap').classList.add('flash');
   const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.93));
   const r = state.live && state.photos.length ? state.live : null;
   const gpsNow = state.gps && Date.now() - state.gps.t < 10000 ? { ...state.gps } : null;
   const meta = { source: 'camera', gravity: gravityCam(), gps: gpsNow, overlap: r ? r.overlap : null, inliers: r ? r.inliers : null, parallax: r ? r.parallax : null, shift: r ? r.shift : null, f35: null };
-  meta.rotPrev = rotSinceShot(); motion.qShot = motion.q ? motion.q.slice() : null;
+  meta.rotPrev = rotSinceShot(); meta.q = motion.q ? Array.from(motion.q) : null; motion.qShot = motion.q ? motion.q.slice() : null;
   const rec = await addPhoto(blob, meta);
   $('#cap-count').textContent = state.photos.length;
   const url = URL.createObjectURL(rec.thumb); $('#ghost').src = url; $('#last-thumb').src = url;
   state.live = null; hist.length = 0; shown.cls = null; drawOverlay();
   await setLiveRef(blob);
   if (navigator.vibrate) navigator.vibrate(30);
-};
+}
 
 // ---------- procesado ----------
 let procStart = 0;

@@ -29,33 +29,90 @@
     return den > 0 ? num * num / den : Infinity;
   };
 
+  // Refinamiento no lineal de E = [t]x R minimizando Sampson (Gauss-Newton robusto, 5 gdl).
+  // El 8 puntos lineal es muy sensible al ruido con poca base o puntos lejanos; esto recupera los inliers.
+  Geo.refineE = (E0, pts1, pts2, idx, thr, iters = 8) => {
+    const { U: U0, V: V0 } = LA.svd3(E0);
+    let U = U0, V = V0;
+    if (LA.det3(U) < 0) U = U.map((v, i) => (i % 3 === 2 ? -v : v));
+    if (LA.det3(V) < 0) V = V.map((v, i) => (i % 3 === 2 ? -v : v));
+    const W = Float64Array.from([0,-1,0, 1,0,0, 0,0,1]);
+    let R = LA.mul3(LA.mul3(U, W), LA.t3(V)), t = [U[2], U[5], U[8]];
+    const mk = (R, t) => LA.mul3(LA.skew(t), R);
+    const c2 = (thr * 3) ** 2;
+    const cost = (E) => { let c = 0; for (const i of idx) { const d = Geo.sampson(E, pts1[i], pts2[i]); c += Math.log1p(d / c2); } return c; };
+    const resid = (E) => idx.map(i => { const p1 = pts1[i], p2 = pts2[i], x1 = [p1[0], p1[1], 1], x2 = [p2[0], p2[1], 1];
+      const a = LA.mv3(E, x1), b = LA.mtv3(E, x2), den = Math.sqrt(a[0]*a[0] + a[1]*a[1] + b[0]*b[0] + b[1]*b[1]) || 1e-12;
+      return LA.dot(x2, a) / den; });
+    let E = mk(R, t), cur = cost(E), lam = 1e-3;
+    for (let it = 0; it < iters; it++) {
+      const b1 = LA.normalize(LA.cross(t, Math.abs(t[0]) < 0.9 ? [1,0,0] : [0,1,0])), b2 = LA.cross(t, b1);
+      const apply = (x) => { const R2 = LA.mul3(LA.expSO3([x[0], x[1], x[2]]), R);
+        const t2 = LA.normalize(LA.add(t, LA.add(LA.scale(b1, x[3]), LA.scale(b2, x[4])))); return [R2, t2]; };
+      const r0 = resid(E), m = r0.length;
+      const w = r0.map(r => 1 / (1 + r * r / c2)); // pesos de Cauchy
+      const J = []; const h = 1e-6;
+      for (let k = 0; k < 5; k++) { const x = [0,0,0,0,0]; x[k] = h; const [R2, t2] = apply(x); const rk = resid(mk(R2, t2)); J.push(rk.map((v, i) => (v - r0[i]) / h)); }
+      const A = new Float64Array(25), g = new Float64Array(5);
+      for (let i = 0; i < m; i++) for (let a = 0; a < 5; a++) { g[a] += w[i] * J[a][i] * r0[i]; for (let b = 0; b < 5; b++) A[a*5+b] += w[i] * J[a][i] * J[b][i]; }
+      let ok = false;
+      for (let tries = 0; tries < 5 && !ok; tries++) {
+        const A2 = Float64Array.from(A); for (let a = 0; a < 5; a++) A2[a*6] *= (1 + lam);
+        const dx = LA.cholSolve(A2, Array.from(g, v => -v), 5); if (!dx) { lam *= 10; continue; }
+        const [R2, t2] = apply(dx), E2 = mk(R2, t2), c = cost(E2);
+        if (c < cur) { R = R2; t = t2; E = E2; cur = c; lam = Math.max(1e-6, lam / 10); ok = true; } else lam *= 10;
+      }
+      if (!ok) break;
+    }
+    return E;
+  };
+
   // RANSAC para matriz esencial. thr: umbral en unidades normalizadas (px / f).
-  Geo.findEssential = (pts1, pts2, thr, iters = 600, seed = 7) => {
+  // RANSAC para matriz esencial. thr: umbral en unidades normalizadas (px / f).
+  // order (opcional): índices ordenados por calidad del emparejamiento (muestreo progresivo tipo PROSAC).
+  // Optimización local (LO-RANSAC) cada vez que mejora: reajuste con inliers a umbral amplio y luego estricto.
+  Geo.findEssential = (pts1, pts2, thr, iters = 600, seed = 7, order = null) => {
     const n = pts1.length; if (n < 8) return null;
     const rnd = Geo.rng(seed), thr2 = thr * thr;
+    const score = (E, t2) => { let cnt = 0; const inl = new Uint8Array(n);
+      for (let i = 0; i < n; i++) if (Geo.sampson(E, pts1[i], pts2[i]) < t2) { inl[i] = 1; cnt++; }
+      return { cnt, inl }; };
+    const idxOf = (inl) => { const r = []; for (let i = 0; i < n; i++) if (inl[i]) r.push(i); return r; };
+    const local = (E0, inl0, cnt0) => {
+      let E = E0, inl = inl0, cnt = cnt0;
+      for (const t2 of [thr2 * 4, thr2 * 2, thr2, thr2]) {
+        const s = score(E, t2), idx = idxOf(s.inl); if (idx.length < 8) break;
+        const E2 = essentialFrom8(pts1, pts2, idx), s2 = score(E2, thr2);
+        if (s2.cnt >= cnt) { E = E2; inl = s2.inl; cnt = s2.cnt; }
+      }
+      let Ec = E;
+      for (const k of [8, 4, 2]) { // refinamiento no lineal con umbral decreciente
+        const s3 = score(Ec, thr2 * k * k), idx3 = idxOf(s3.inl); if (idx3.length < 8) break;
+        Ec = Geo.refineE(Ec, pts1, pts2, idx3, thr * k / 3);
+        const s4 = score(Ec, thr2); if (s4.cnt >= cnt) { E = Ec; inl = s4.inl; cnt = s4.cnt; }
+      }
+      return { E, inl, cnt };
+    };
     let best = null, bestCount = 0, bestInl = null;
-    let maxIt = iters;
+    const five = !!Geo.solve5 && !Geo.no5, ms = five ? 5 : 8;
+    if (five) iters = Math.min(iters, 2500);
+    let maxIt = iters, pool = order ? Math.min(n, 12) : n;
     for (let it = 0; it < maxIt; it++) {
-      const s = new Set(); while (s.size < 8) s.add(Math.floor(rnd() * n));
-      const E = essentialFrom8(pts1, pts2, [...s]);
-      let cnt = 0; const inl = new Uint8Array(n);
-      for (let i = 0; i < n; i++) if (Geo.sampson(E, pts1[i], pts2[i]) < thr2) { inl[i] = 1; cnt++; }
-      if (cnt > bestCount) {
-        bestCount = cnt; best = E; bestInl = inl;
-        const w = cnt / n, need = Math.log(0.001) / Math.log(1 - Math.pow(w, 8) + 1e-12);
-        maxIt = Math.min(iters, Math.max(50, Math.ceil(need)));
+      if (order && pool < n && it % 20 === 19) pool++;
+      const s = new Set(); while (s.size < ms) { const k = Math.floor(rnd() * pool); s.add(order ? order[k] : k); }
+      const sIdx = [...s];
+      const cands = five ? Geo.solve5(sIdx.map(i => pts1[i]), sIdx.map(i => pts2[i])) : [essentialFrom8(pts1, pts2, sIdx)];
+      for (const E of cands) {
+        const sc = score(E, thr2);
+        if (sc.cnt > bestCount) {
+          const lo = sc.cnt >= 8 ? local(E, sc.inl, sc.cnt) : { E, inl: sc.inl, cnt: sc.cnt };
+          bestCount = lo.cnt; best = lo.E; bestInl = lo.inl;
+          const w = bestCount / n, need = Math.log(0.001) / Math.log(1 - Math.pow(w, ms) + 1e-12);
+          maxIt = Math.min(iters, Math.max(50, Math.ceil(need)));
+        }
       }
     }
     if (!best) return null;
-    // reajuste con todos los inliers (2 rondas)
-    for (let r = 0; r < 2; r++) {
-      const idx = []; for (let i = 0; i < n; i++) if (bestInl[i]) idx.push(i);
-      if (idx.length < 8) break;
-      const E = essentialFrom8(pts1, pts2, idx);
-      const inl = new Uint8Array(n); let cnt = 0;
-      for (let i = 0; i < n; i++) if (Geo.sampson(E, pts1[i], pts2[i]) < thr2) { inl[i] = 1; cnt++; }
-      if (cnt >= bestCount * 0.95) { best = E; bestInl = inl; bestCount = cnt; }
-    }
     return { E: best, inliers: bestInl, count: bestCount };
   };
 

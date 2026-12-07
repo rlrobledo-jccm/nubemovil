@@ -53,11 +53,11 @@
 
   // Verificación geométrica de un par
   SfM.verifyPair = (f1, f2, matches, K, thrPx = 2.5, cv = null) => {
-    if (matches.length < 30) return null;
+    if (matches.length < (SfM.minMatch || 20)) return null;
     const p1 = matches.map(([i]) => norm(K, f1.kps[2*i], f1.kps[2*i+1]));
     const p2 = matches.map(([, j]) => norm(K, f2.kps[2*j], f2.kps[2*j+1]));
-    const res = Geo.findEssential(p1, p2, thrPx / K.f, 800);
-    if (!res || res.count < 25) return null;
+    const res = Geo.findEssential(p1, p2, thrPx / K.f, SfM.ransacIt || 5000);
+    if (!res || res.count < (SfM.minInl || 18)) return null;
     const pose = Geo.recoverPose(res.E, p1, p2, res.inliers);
     const inl = matches.filter((_, k) => res.inliers[k]);
     // paralaje real: ángulo entre rayos tras compensar la rotación (no depende de t; ≈0 si solo se ha girado)
@@ -318,7 +318,8 @@
 
     // registrar el resto de imágenes
     let nextGlobal = 8; const failedAt = new Map(), chainFailed = new Set();
-    const chainPose = (p, u, j) => {
+    const stepFallback = opts.stepFallback !== false;
+    const chainPose = (p, u, j, allowStep = false) => {
       // X_u = R·X_j + t (dirección unitaria)
       let R, t, mm;
       if (p.i === j) { R = p.R; t = Array.from(p.t); mm = p.matches; }
@@ -331,10 +332,23 @@
         if (!Xu || Xu[2] <= 0 || Geo.toCam(R, t, Xu)[2] <= 0) continue;
         ratios.push(Pj[2] / Xu[2]);
       }
-      if (ratios.length < 4) return null;
-      ratios.sort((x, y) => x - y); const sc = ratios[ratios.length >> 1];
-      const good = ratios.filter(r => Math.abs(r / sc - 1) < 0.25).length;
-      if (good < Math.max(3, 0.4 * ratios.length)) return null;
+      let sc = 0, good = 0;
+      if (ratios.length >= 4) {
+        ratios.sort((x, y) => x - y); sc = ratios[ratios.length >> 1];
+        good = ratios.filter(r => Math.abs(r / sc - 1) < 0.25).length;
+        if (good < Math.max(3, 0.4 * ratios.length)) sc = 0;
+      }
+      if (!sc) {
+        // Sin puntos comunes suficientes para fijar la escala: se supone un paso como el de las fotos vecinas
+        // (solo entre fotos consecutivas y con un par bien verificado). El ajuste de haces lo corrige después
+        // si aparecen puntos compartidos.
+        if (!allowStep || !stepFallback || Math.abs(u - j) !== 1 || p.matches.length < 18 || p.medAngle < 0.5 * Math.PI / 180) return null;
+        const steps = [];
+        for (let k = 1; k < order.length; k++) { const a = order[k], b = order[k - 1];
+          if (Math.abs(a - b) === 1) steps.push(LA.norm(LA.sub(Geo.center(cams[a].R, cams[a].t), Geo.center(cams[b].R, cams[b].t)))); }
+        if (!steps.length) return null;
+        steps.sort((x, y) => x - y); sc = steps[steps.length >> 1]; good = 0;
+      }
       return { R: LA.mul3(R, cj.R), t: LA.add(LA.mv3(R, cj.t), LA.scale(t, sc)), n: good };
     };
     for (;;) {
@@ -360,10 +374,10 @@
         const cands = [];
         for (const p of pairs) { if (cams[p.i] && !cams[p.j] && !chainFailed.has(p.j + ',' + order.length)) cands.push([p, p.j, p.i]); if (cams[p.j] && !cams[p.i] && !chainFailed.has(p.i + ',' + order.length)) cands.push([p, p.i, p.j]); }
         cands.sort((a, b) => b[0].matches.length - a[0].matches.length);
-        for (const [p, u, j] of cands) {
-          const ch = chainPose(p, u, j);
-          if (ch) { best = u; pose = ch; how = `encadenada con la foto ${j + 1} (${ch.n} puntos de escala)`; break; }
-          chainFailed.add(u + ',' + order.length);
+        for (const [p, u, j, step] of [...cands.map(c => [...c, false]), ...cands.map(c => [...c, true])]) {
+          const ch = chainPose(p, u, j, step);
+          if (ch) { best = u; pose = ch; how = ch.n ? `encadenada con la foto ${j + 1} (${ch.n} puntos de escala)` : `encadenada con la foto ${j + 1}, escala por paso medio`; break; }
+          if (step) chainFailed.add(u + ',' + order.length);
         }
       }
       if (!pose) break;

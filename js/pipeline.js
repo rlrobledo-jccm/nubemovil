@@ -109,9 +109,24 @@
       log(`Emparejando ${i + 1}↔${j + 1}: ${v ? v.matches.length : 0} correspondencias válidas${v ? `, paralaje ${(v.medAngle * 180 / Math.PI).toFixed(1)}°` : ''}`, 0.22 + 0.2 * (c + 1) / cand.length);
       if (c % 2 === 0) await tick();
     }
+    // tramos conectados (componentes del grafo de pares verificados) y cortes entre fotos consecutivas
+    let mainPairs = pairs;
+    {
+      const par = [...Array(N).keys()], find = (x) => par[x] === x ? x : (par[x] = find(par[x]));
+      for (const p of pairs) par[find(p.i)] = find(p.j);
+      const groups = new Map(); for (let i = 0; i < N; i++) { const r = find(i); if (!groups.has(r)) groups.set(r, []); groups.get(r).push(i + 1); }
+      const blocks = [...groups.values()].filter(g => g.length >= 2).sort((a, b) => b.length - a.length);
+      const fmt = (g) => { const out = []; let a = g[0], b = g[0]; for (const x of g.slice(1)) { if (x === b + 1) b = x; else { out.push(a === b ? `${a}` : `${a}–${b}`); a = b = x; } } out.push(a === b ? `${a}` : `${a}–${b}`); return out.join(', '); };
+      if (blocks.length > 1 || (blocks[0] || []).length < N) {
+        log(`⚠️ Las fotos forman ${blocks.length} tramo(s) que no conectan entre sí: ${blocks.slice(0, 6).map(g => `[${fmt(g)}]`).join(' ')}. Solo se usa el mayor para no mezclar zonas desplazadas.`);
+        const cuts = []; for (let i = 0; i + 1 < N; i++) if (find(i) !== find(i + 1)) cuts.push(`${i + 1}→${i + 2}`);
+        if (cuts.length) log(`Se pierde la conexión entre las fotos ${cuts.slice(0, 15).join(', ')}${cuts.length > 15 ? '…' : ''}. En esos puntos el paso o el giro fue demasiado grande.`);
+        if (blocks.length) { const r = find(blocks[0][0] - 1); mainPairs = pairs.filter(p => find(p.i) === r); }
+      }
+    }
     // 3) SfM
     const colorsAt = (im, u, v) => { const r = thumbs[im], x = Math.min(r.w - 1, Math.round(u * r.w / W)), y = Math.min(r.h - 1, Math.round(v * r.h / H)), k = (y * r.w + x) * 4; return [r.rgba[k], r.rgba[k+1], r.rgba[k+2]]; };
-    const rec = await SfM.reconstruct(cv, feats, pairs, K, colorsAt, (m) => log(m), { onStep: tick, progress: (f) => log(null, 0.42 + 0.18 * f) });
+    const rec = await SfM.reconstruct(cv, feats, mainPairs, K, colorsAt, (m) => log(m), { onStep: tick, progress: (f) => log(null, 0.42 + 0.18 * f) });
     const nReg = rec.cams.filter(Boolean).length;
     // comprobación de geometría degenerada (nube en línea / plano por falta de desplazamiento)
     {

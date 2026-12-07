@@ -119,3 +119,14 @@ Pulsa **A** en la pantalla de cámara. Haz tú la primera foto y después **cami
 - El **LAS lleva el EPSG incrustado** (GeoKeyDirectory), así que QGIS y CloudCompare lo sitúan directamente.
 - **Precisión esperable** con el GPS de un móvil (3–5 m): la posición de la nube queda en torno a ±1 m. El rumbo y la escala dependen del tamaño del recorrido. Alrededor de un árbol no sirven; usa marcadores para la escala. En una parcela de 30–50 m, el rumbo queda a unos pocos grados.
 - Prueba simulada: 30 fotos en un recorrido de 9 m con un ruido GPS de 3 m. Las cámaras quedaron a ±0,8 m de su posición real. La escala por GPS tuvo un error del 41 % (la app estimó ±38 %). Por eso, en recorridos cortos, la escala debe venir de los marcadores.
+
+## Monte abierto (parcelas forestales)
+
+En monte abierto casi todo es hierba, copas y cielo, que dan pocos puntos fiables; lo que engancha las fotos son los troncos. Si entre dos fotos el paso o el giro es grande, no queda zona común y la nube se corta en tramos.
+
+- Pasos cortos (1 paso) y giros pequeños (menos de 10° por foto). Mejor modo automático con paso «corto».
+- Si el indicador está en rojo («Sin zona común»), no dispares: vuelve atrás hasta que se ponga verde. La app pide un segundo toque para disparar una foto sin solape, porque esa foto quedaría suelta.
+- Mantén varios troncos cercanos en el encuadre y apunta algo hacia abajo (menos cielo).
+- Al procesar, el registro indica los tramos que no conectan y entre qué fotos se pierde la conexión. Solo se usa el tramo mayor para no mezclar zonas desplazadas.
+
+Detalles técnicos: la verificación de pares usa el solver mínimo de 5 puntos (`js/fivept.js`) con RANSAC y refinamiento no lineal, que conecta pares con pocas coincidencias que el 8 puntos descartaba. Si dos fotos consecutivas están verificadas pero no comparten puntos ya triangulados, se encadenan suponiendo un paso como el de las fotos vecinas.

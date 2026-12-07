@@ -1,6 +1,6 @@
 // Worker de cálculo: OpenCV.js + pipeline. Todo se ejecuta en el dispositivo.
 /* global importScripts, cv, Pipeline, SfM */
-importScripts('linalg.js', 'geometry.js', 'sfm.js', 'dense.js', 'pipeline.js', '../vendor/opencv.js');
+importScripts('linalg.js', 'geometry.js', 'fivept.js', 'sfm.js', 'dense.js', 'pipeline.js', '../vendor/opencv.js');
 let CV = null;
 const ready = (async () => {
   let c = self.cv;
@@ -44,7 +44,7 @@ function liveOverlap(cv, f, w, h) {
   res.matches = m.length;
   if (m.length < 15) return res;
   const fpx = 0.75 * Math.max(w, h), K = { f: fpx, cx: w / 2, cy: h / 2 };
-  const v = SfM.verifyPair(liveRef.f, f, m, K, 3.0);
+  SfM.ransacIt = 500; const v = SfM.verifyPair(liveRef.f, f, m, K, 3.0); SfM.ransacIt = 0;
   if (!v) return res;
   res.inliers = v.matches.length;
   const nrm = (ff, k) => [(ff.kps[2*k] * (ff === f ? 1 : w / liveRef.w) - K.cx) / K.f, (ff.kps[2*k+1] * (ff === f ? 1 : h / liveRef.h) - K.cy) / K.f];
