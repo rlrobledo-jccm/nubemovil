@@ -42,10 +42,18 @@
       for (let i = 0; i < v.size(); i++) { const mm = v.get(i); if (mm.size() < 2) continue; const x = mm.get(0), y = mm.get(1);
         if (x.distance < ratio * y.distance && x.distance < 64) out[x.queryIdx] = x.trainIdx; }
       v.delete(); return out; };
-    const ab = run(m1, m2), ba = run(m2, m1);
-    m1.delete(); m2.delete(); bf.delete();
+    const ab = run(m1, m2);
+    // comprobación mutua solo para los descriptores de f2 que han salido emparejados (ahorra ~la mitad del tiempo)
+    const js = [...new Set(Array.from(ab).filter(j => j >= 0))];
     const res = [];
-    for (let i = 0; i < ab.length; i++) { const j = ab[i]; if (j >= 0 && ba[j] === i) res.push([i, j]); }
+    if (js.length) {
+      const sub = new cv.Mat(js.length, 32, cv.CV_8UC1);
+      js.forEach((j, r) => sub.data.set(f2.desc.subarray(j * 32, j * 32 + 32), r * 32));
+      const bs = run(sub, m1); sub.delete();
+      const back = new Map(); js.forEach((j, r) => back.set(j, bs[r]));
+      for (let i = 0; i < ab.length; i++) { const j = ab[i]; if (j >= 0 && back.get(j) === i) res.push([i, j]); }
+    }
+    m1.delete(); m2.delete(); bf.delete();
     return res;
   };
 
@@ -56,7 +64,7 @@
     if (matches.length < (SfM.minMatch || 20)) return null;
     const p1 = matches.map(([i]) => norm(K, f1.kps[2*i], f1.kps[2*i+1]));
     const p2 = matches.map(([, j]) => norm(K, f2.kps[2*j], f2.kps[2*j+1]));
-    const res = Geo.findEssential(p1, p2, thrPx / K.f, SfM.ransacIt || 5000);
+    const res = Geo.findEssential(p1, p2, thrPx / K.f, SfM.ransacIt || 2500, 7, null, Math.round(0.6 * (SfM.minInl || 18)));
     if (!res || res.count < (SfM.minInl || 18)) return null;
     const pose = Geo.recoverPose(res.E, p1, p2, res.inliers);
     const inl = matches.filter((_, k) => res.inliers[k]);
@@ -411,5 +419,6 @@
     return res;
   };
 
+  SfM.VERSION = 'v13';
   G.SfM = SfM;
 })(typeof self !== 'undefined' ? self : globalThis);

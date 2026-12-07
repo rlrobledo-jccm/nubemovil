@@ -16,6 +16,9 @@
   const ix = IDX['1,0,0'], iy = IDX['0,1,0'], iz = IDX['0,0,1'], i1 = IDX['0,0,0'];
   // columnas x,y: [x³,y³,x²y,xy²,x²,y²,xy,x,y,1]
   const XY = [[3,0],[0,3],[2,1],[1,2],[2,0],[0,2],[1,1],[1,0],[0,1],[0,0]];
+  const CIDX = XY.map(([a, b]) => [0, 1, 2, 3].map(c => (c + a + b <= 3 ? IDX[a+','+b+','+c] : -1)));
+  // acumula s·p·q en r (sin reservar memoria)
+  const macc = (r, p, q, sgn = 1) => { for (let i = 0; i < NM; i++) { const a = p[i]; if (!a) continue; const row = MUL[i]; for (let j = 0; j < NM; j++) { const b = q[j]; if (b) r[row[j]] += sgn * a * b; } } };
 
   // complejos mínimos
   const cdet = (re, im, n) => { // determinante complejo por eliminación con pivoteo
@@ -62,31 +65,51 @@
   };
 
   // p1,p2: arrays de 5 puntos normalizados [x,y]. Devuelve lista de E (Float64Array 9, x2ᵀ E x1 = 0)
+  // espacio nulo de una matriz r×n (r<n) por eliminación gaussiana con pivoteo completo por filas
+  const nullSpace = (M, r, n, pc = n) => {
+    const A = Float64Array.from(M), piv = [];
+    let row = 0;
+    for (let c = 0; c < pc && row < r; c++) {
+      let p = -1, best = 1e-12; for (let i = row; i < r; i++) if (Math.abs(A[i*n+c]) > best) { best = Math.abs(A[i*n+c]); p = i; }
+      if (p < 0) continue;
+      if (p !== row) for (let k = 0; k < n; k++) { const t = A[row*n+k]; A[row*n+k] = A[p*n+k]; A[p*n+k] = t; }
+      const d = A[row*n+c]; for (let k = 0; k < n; k++) A[row*n+k] /= d;
+      for (let i = 0; i < r; i++) if (i !== row) { const f = A[i*n+c]; if (f) for (let k = 0; k < n; k++) A[i*n+k] -= f * A[row*n+k]; }
+      piv.push(c); row++;
+    }
+    const free = []; for (let c = 0; c < n; c++) if (!piv.includes(c)) free.push(c);
+    return free.map(fc => { const v = new Float64Array(n); v[fc] = 1; piv.forEach((pc, i) => { v[pc] = -A[i*n+fc]; }); return v; });
+  };
   const solve5 = (p1, p2) => {
-    const A = new Float64Array(81);
+    const Q = new Float64Array(45);
     for (let k = 0; k < 5; k++) {
       const [x1, y1] = p1[k], [x2, y2] = p2[k], q = [x2*x1, x2*y1, x2, y2*x1, y2*y1, y2, x1, y1, 1];
-      for (let i = 0; i < 9; i++) for (let j = 0; j < 9; j++) A[i*9+j] += q[i] * q[j];
+      for (let i = 0; i < 9; i++) Q[k*9+i] = q[i];
     }
-    const B = LA.eigSym(A, 9).vectors.slice(0, 4);
+    const B = nullSpace(Q, 5, 9); if (B.length !== 4) return [];
+    for (let a = 0; a < 4; a++) { // ortonormalizar (Gram-Schmidt): mejor condicionado
+      for (let b = 0; b < a; b++) { let d = 0; for (let i = 0; i < 9; i++) d += B[a][i] * B[b][i]; for (let i = 0; i < 9; i++) B[a][i] -= d * B[b][i]; }
+      let nn = 0; for (let i = 0; i < 9; i++) nn += B[a][i] ** 2; nn = Math.sqrt(nn); for (let i = 0; i < 9; i++) B[a][i] /= nn;
+    }
     // E como matriz de polinomios lineales
     const Ep = []; for (let e = 0; e < 9; e++) { const p = new Float64Array(NM); p[ix] = B[0][e]; p[iy] = B[1][e]; p[iz] = B[2][e]; p[i1] = B[3][e]; Ep.push(p); }
     const eqs = [];
     // det(E)
     const m = (r, c) => Ep[r*3+c];
-    let det = new Float64Array(NM);
-    det = padd(det, pmul(m(0,0), padd(pmul(m(1,1), m(2,2)), pmul(m(1,2), m(2,1)), -1)));
-    det = padd(det, pmul(m(0,1), padd(pmul(m(1,0), m(2,2)), pmul(m(1,2), m(2,0)), -1)), -1);
-    det = padd(det, pmul(m(0,2), padd(pmul(m(1,0), m(2,1)), pmul(m(1,1), m(2,0)), -1)));
+    // det(E) = Σ e0j · cofactor
+    const det = new Float64Array(NM);
+    const C0 = new Float64Array(NM); macc(C0, m(1,1), m(2,2)); macc(C0, m(1,2), m(2,1), -1); macc(det, m(0,0), C0);
+    const C1 = new Float64Array(NM); macc(C1, m(1,0), m(2,2)); macc(C1, m(1,2), m(2,0), -1); macc(det, m(0,1), C1, -1);
+    const C2 = new Float64Array(NM); macc(C2, m(1,0), m(2,1)); macc(C2, m(1,1), m(2,0), -1); macc(det, m(0,2), C2);
     eqs.push(det);
-    const EEt = []; for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) { let s = new Float64Array(NM); for (let k = 0; k < 3; k++) s = padd(s, pmul(m(r,k), m(c,k))); EEt.push(s); }
-    const tr = padd(padd(EEt[0], EEt[4]), EEt[8]);
+    const EEt = []; for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) { const s2 = new Float64Array(NM); for (let k = 0; k < 3; k++) macc(s2, m(r,k), m(c,k)); EEt.push(s2); }
+    const tr = new Float64Array(NM); for (let i = 0; i < NM; i++) tr[i] = EEt[0][i] + EEt[4][i] + EEt[8][i];
     for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) {
-      let s = new Float64Array(NM); for (let k = 0; k < 3; k++) s = padd(s, pmul(EEt[r*3+k], m(k,c)));
-      eqs.push(padd(s.map(v => 2 * v), pmul(tr, m(r,c)), -1));
+      const s2 = new Float64Array(NM); for (let k = 0; k < 3; k++) macc(s2, EEt[r*3+k], m(k,c), 2);
+      macc(s2, tr, m(r,c), -1); eqs.push(s2);
     }
     // C(z): para cada ecuación y monomio xy, polinomio en z (coef. ascendentes, hasta grado 3)
-    const C = eqs.map(eq => XY.map(([a, b]) => { const pz = [0,0,0,0]; for (let c = 0; c + a + b <= 3; c++) pz[c] = eq[IDX[a+','+b+','+c]]; return pz; }));
+    const C = eqs.map(eq => CIDX.map(ix4 => [ix4[0] >= 0 ? eq[ix4[0]] : 0, ix4[1] >= 0 ? eq[ix4[1]] : 0, ix4[2] >= 0 ? eq[ix4[2]] : 0, ix4[3] >= 0 ? eq[ix4[3]] : 0]));
     // det C(z) en 11 raíces de la unidad → coeficientes por DFT inversa
     const N = 11, dr = [], di = [];
     for (let k = 0; k < N; k++) {
@@ -101,7 +124,7 @@
     const out = [];
     for (const z of roots(coef)) {
       const rows = C.map(row => row.map(pz => pz[0] + z*(pz[1] + z*(pz[2] + z*pz[3]))));
-      const v = LA.nullVec(rows, 10);
+      const ns = nullSpace(rows.flat(), 10, 10, 9); const v = ns[ns.length - 1]; if (!v) continue;
       if (Math.abs(v[9]) < 1e-12) continue;
       const x = v[7] / v[9], y = v[8] / v[9];
       const E = new Float64Array(9); for (let e = 0; e < 9; e++) E[e] = x*B[0][e] + y*B[1][e] + z*B[2][e] + B[3][e];
@@ -110,5 +133,5 @@
     }
     return out;
   };
-  G.Geo.solve5 = solve5;
+  G.Geo.solve5 = solve5; G.Geo.V5 = 'v13';
 })(typeof self !== 'undefined' ? self : globalThis);

@@ -2,7 +2,7 @@
 (function (G) {
   'use strict';
   const LA = G.LA, Geo = G.Geo, SfM = G.SfM, Dense = G.Dense;
-  const P = {};
+  const P = {}; P.VERSION = 'v13';
 
   P.resizeRGBA = (src, w, h, maxDim) => {
     const s = Math.min(1, maxDim / Math.max(w, h));
@@ -92,10 +92,12 @@
       log(`Foto ${i + 1}/${N}: ${feats[i].n} puntos característicos${markers[i].length ? `, ${markers[i].length} marcador(es)` : ''}`, 0.02 + 0.2 * (i + 1) / N);
       await tick();
     }
+    if (G.Geo.VERSION !== P.VERSION || G.SfM.VERSION !== P.VERSION || G.Geo.V5 !== P.VERSION)
+      throw new Error('La app se actualizó solo a medias (hay ficheros de versiones distintas). Cierra la app del todo, ábrela con conexión y vuelve a procesar.');
     const meta0 = src.meta ? src.meta(0) : {};
     const f35 = opts.f35 || meta0.f35 || 26;
     const K = { f: P.focalFrom35(f35, W, H), cx: W / 2, cy: H / 2 };
-    log(`Focal inicial: ${f35.toFixed(1)} mm eq. → ${K.f.toFixed(0)} px`);
+    log(`Motor ${P.VERSION} · focal inicial: ${f35.toFixed(1)} mm eq. → ${K.f.toFixed(0)} px`);
     // 2) emparejar vecinos en la secuencia (+ cierre de bucle opcional)
     const pairs = [], win = opts.window || 4, cand = [];
     for (let i = 0; i < N; i++) for (let j = i + 1; j <= Math.min(N - 1, i + win); j++) cand.push([i, j]);

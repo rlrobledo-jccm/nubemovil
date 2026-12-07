@@ -71,11 +71,15 @@
   // RANSAC para matriz esencial. thr: umbral en unidades normalizadas (px / f).
   // order (opcional): índices ordenados por calidad del emparejamiento (muestreo progresivo tipo PROSAC).
   // Optimización local (LO-RANSAC) cada vez que mejora: reajuste con inliers a umbral amplio y luego estricto.
-  Geo.findEssential = (pts1, pts2, thr, iters = 600, seed = 7, order = null) => {
+  Geo.findEssential = (pts1, pts2, thr, iters = 600, seed = 7, order = null, minHope = 0) => {
     const n = pts1.length; if (n < 8) return null;
     const rnd = Geo.rng(seed), thr2 = thr * thr;
     const score = (E, t2) => { let cnt = 0; const inl = new Uint8Array(n);
       for (let i = 0; i < n; i++) if (Geo.sampson(E, pts1[i], pts2[i]) < t2) { inl[i] = 1; cnt++; }
+      return { cnt, inl }; };
+    // puntuación con salida temprana si ya no puede superar al mejor
+    const quick = (E) => { let cnt = 0; const inl = new Uint8Array(n);
+      for (let i = 0; i < n; i++) { if (Geo.sampson(E, pts1[i], pts2[i]) < thr2) { inl[i] = 1; cnt++; } else if (cnt + (n - i - 1) <= bestCount) return null; }
       return { cnt, inl }; };
     const idxOf = (inl) => { const r = []; for (let i = 0; i < n; i++) if (inl[i]) r.push(i); return r; };
     const local = (E0, inl0, cnt0) => {
@@ -102,8 +106,9 @@
       const s = new Set(); while (s.size < ms) { const k = Math.floor(rnd() * pool); s.add(order ? order[k] : k); }
       const sIdx = [...s];
       const cands = five ? Geo.solve5(sIdx.map(i => pts1[i]), sIdx.map(i => pts2[i])) : [essentialFrom8(pts1, pts2, sIdx)];
+      if (minHope && it === 800 && bestCount < minHope) break; // par sin esperanza: no gastar más
       for (const E of cands) {
-        const sc = score(E, thr2);
+        const sc = quick(E); if (!sc) continue;
         if (sc.cnt > bestCount) {
           const lo = sc.cnt >= 8 ? local(E, sc.inl, sc.cnt) : { E, inl: sc.inl, cnt: sc.cnt };
           bestCount = lo.cnt; best = lo.E; bestInl = lo.inl;
@@ -163,5 +168,6 @@
     return Math.acos(Math.min(1, Math.max(-1, LA.dot(a, b))));
   };
 
+  Geo.VERSION = 'v13';
   G.Geo = Geo;
 })(typeof self !== 'undefined' ? self : globalThis);
