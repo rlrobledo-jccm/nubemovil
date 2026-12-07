@@ -191,15 +191,18 @@ async function liveTick() {
   finally { state.liveBusy = false; }
 }
 function judge(r) {
-  if (!r) return { cls: 'ok', txt: 'Primera foto: encuadra la escena y dispara', color: 'var(--ok)' };
-  const o = r.overlap, sh = r.shift;
-  if (r.inliers < 15 || o < 0.3) return { cls: 'bad', txt: `Solape ${(o * 100).toFixed(0)} %: muy poco, vuelve hacia la foto anterior`, color: 'var(--bad)' };
-  if (o < 0.6) return { cls: 'warn', txt: `Solape ${(o * 100).toFixed(0)} %: justo, acércate un poco a la posición anterior`, color: 'var(--warn)' };
-  // ¿el cambio de imagen se debe a que has girado el móvil en lugar de desplazarte?
-  const rot = rotSinceShot(), shDeg = sh * 65;
-  if (rot != null && shDeg > 3 && rot > 0.75 * shDeg) return { cls: 'warn', txt: `Has girado ${rot.toFixed(0)}° sin apenas desplazarte: camina 1–2 pasos de lado en vez de girar`, color: 'var(--warn)' };
-  if (o > 0.88 || sh < 0.04) return { cls: 'warn', txt: `Solape ${(o * 100).toFixed(0)} %: desplázate más (de lado), casi no hay cambio`, color: 'var(--warn)' };
-  return { cls: 'ok', txt: `Solape ${(o * 100).toFixed(0)} %: ¡bien! dispara`, color: 'var(--ok)' };
+  if (!r) return { cls: 'ok', txt: 'Primera foto: encuadra la zona y dispara', color: 'var(--ok)' };
+  const o = Math.round(r.overlap * 100), par = r.parallax || 0;
+  if (r.inliers < 20) return { cls: 'bad', txt: 'Sin zona común con la foto anterior: vuelve hacia donde la hiciste', color: 'var(--bad)' };
+  if (o < 20) return { cls: 'bad', txt: `Zona común ${o} %: muy poca, retrocede un poco`, color: 'var(--bad)' };
+  const rot = rotSinceShot();
+  if (par < 0.7) {
+    if (rot != null && rot > 4) return { cls: 'warn', txt: `Has girado ${rot.toFixed(0)}° sin desplazarte: camina 1–2 pasos (de lado o alrededor)`, color: 'var(--warn)' };
+    return { cls: 'warn', txt: `Zona común ${o} %, ángulo ${par.toFixed(1)}°: desplázate un poco más`, color: 'var(--warn)' };
+  }
+  if (par > 10) return { cls: 'warn', txt: `Ángulo ${par.toFixed(0)}° respecto a la anterior: demasiado, retrocede un poco`, color: 'var(--warn)' };
+  if (o < 35) return { cls: 'warn', txt: `Zona común ${o} %, ángulo ${par.toFixed(0)}°: dispara ya`, color: 'var(--warn)' };
+  return { cls: 'ok', txt: `Zona común ${o} %, ángulo ${par.toFixed(0)}°: ¡bien! dispara`, color: 'var(--ok)' };
 }
 function showOverlap(r) {
   const j = judge(r);
@@ -223,7 +226,7 @@ $('#shutter').onclick = async () => {
   $('#cam-wrap').classList.remove('flash'); void $('#cam-wrap').offsetWidth; $('#cam-wrap').classList.add('flash');
   const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.93));
   const r = state.live && state.photos.length ? state.live : null;
-  const meta = { source: 'camera', gravity: gravityCam(), overlap: r ? r.overlap : null, inliers: r ? r.inliers : null, shift: r ? r.shift : null, f35: null };
+  const meta = { source: 'camera', gravity: gravityCam(), overlap: r ? r.overlap : null, inliers: r ? r.inliers : null, parallax: r ? r.parallax : null, shift: r ? r.shift : null, f35: null };
   meta.rotPrev = rotSinceShot(); motion.qShot = motion.q ? motion.q.slice() : null;
   const rec = await addPhoto(blob, meta);
   $('#cap-count').textContent = state.photos.length;

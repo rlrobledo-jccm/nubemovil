@@ -29,30 +29,37 @@ function clipRect(poly, w, h) { // Sutherland–Hodgman contra [0,w]×[0,h]
   return out;
 }
 
+function hull(pts) { // envolvente convexa (cadena monótona)
+  const p = pts.slice().sort((a, b) => a[0] - b[0] || a[1] - b[1]); if (p.length < 3) return p;
+  const cr = (o, a, b) => (a[0]-o[0])*(b[1]-o[1]) - (a[1]-o[1])*(b[0]-o[0]); const lo = [], up = [];
+  for (const q of p) { while (lo.length >= 2 && cr(lo[lo.length-2], lo[lo.length-1], q) <= 0) lo.pop(); lo.push(q); }
+  for (let i = p.length - 1; i >= 0; i--) { const q = p[i]; while (up.length >= 2 && cr(up[up.length-2], up[up.length-1], q) <= 0) up.pop(); up.push(q); }
+  return lo.slice(0, -1).concat(up.slice(0, -1));
+}
+// Solape en vivo: emparejamientos verificados con geometría epipolar (válido para cualquier movimiento, también alrededor de un objeto)
 function liveOverlap(cv, f, w, h) {
-  const res = { overlap: 0, inliers: 0, matches: 0, shift: 0, corners: null };
+  const res = { overlap: 0, inliers: 0, matches: 0, parallax: 0, shift: 0, corners: null };
   if (!liveRef) return res;
   const m = SfM.matchFeatures(cv, liveRef.f, f, 0.85);
   res.matches = m.length;
-  if (m.length < 12) return res;
-  const src = [], dst = [];
-  for (const [i, j] of m) { src.push(liveRef.f.kps[2*i], liveRef.f.kps[2*i+1]); dst.push(f.kps[2*j], f.kps[2*j+1]); }
-  const a = cv.matFromArray(m.length, 1, cv.CV_32FC2, src), b = cv.matFromArray(m.length, 1, cv.CV_32FC2, dst), mask = new cv.Mat();
-  const H = cv.findHomography(a, b, cv.RANSAC, 6, mask);
-  if (!H.empty()) {
-    const Hd = H.data64F, sx = w / liveRef.w, sy = h / liveRef.h;
-    const pts = [[0, 0], [liveRef.w, 0], [liveRef.w, liveRef.h], [0, liveRef.h]].map(([x, y]) => { const Z = Hd[6]*x + Hd[7]*y + Hd[8]; return [(Hd[0]*x + Hd[1]*y + Hd[2]) / Z, (Hd[3]*x + Hd[4]*y + Hd[5]) / Z]; });
-    let inl = 0; const sh = [];
-    for (let k = 0; k < m.length; k++) if (mask.data[k]) { inl++; sh.push(Math.hypot(dst[2*k] - src[2*k], dst[2*k+1] - src[2*k+1])); }
-    res.inliers = inl;
-    if (inl >= 10 && pts.every(p => isFinite(p[0]) && isFinite(p[1]))) {
-      const conv = pts.every((p, i) => { const q = pts[(i+1)%4], r = pts[(i+2)%4]; return (q[0]-p[0])*(r[1]-q[1]) - (q[1]-p[1])*(r[0]-q[0]) > 0; });
-      if (conv) { res.overlap = Math.min(1, polyArea(clipRect(pts, w, h)) / (w * h)); res.corners = pts.map(([x, y]) => [x / w, y / h]); }
-      sh.sort((x, y) => x - y); res.shift = sh[sh.length >> 1] / w;
-    }
-    void sx; void sy;
-  }
-  a.delete(); b.delete(); mask.delete(); H.delete();
+  if (m.length < 15) return res;
+  const fpx = 0.75 * Math.max(w, h), K = { f: fpx, cx: w / 2, cy: h / 2 };
+  const v = SfM.verifyPair(liveRef.f, f, m, K, 3.0);
+  if (!v) return res;
+  res.inliers = v.matches.length;
+  const nrm = (ff, k) => [(ff.kps[2*k] * (ff === f ? 1 : w / liveRef.w) - K.cx) / K.f, (ff.kps[2*k+1] * (ff === f ? 1 : h / liveRef.h) - K.cy) / K.f];
+  res.parallax = SfM.rotationParallax(v.matches.map(([i]) => nrm(liveRef.f, i)), v.matches.map(([, j]) => nrm(f, j))) * 180 / Math.PI;
+  // cobertura: celdas de una rejilla 6×8 con puntos comunes, respecto a las celdas con rasgos
+  const GX = w > h ? 8 : 6, GY = w > h ? 6 : 8, has = new Uint8Array(GX * GY), com = new Uint8Array(GX * GY);
+  const cell = (x, y) => Math.min(GY - 1, Math.floor(y / h * GY)) * GX + Math.min(GX - 1, Math.floor(x / w * GX));
+  for (let k = 0; k < f.n; k++) has[cell(f.kps[2*k], f.kps[2*k+1])] = 1;
+  const pts = [], sh = [];
+  for (const [i, j] of v.matches) { const x = f.kps[2*j], y = f.kps[2*j+1]; com[cell(x, y)] = 1; pts.push([x / w, y / h]);
+    sh.push(Math.hypot(x - liveRef.f.kps[2*i] * w / liveRef.w, y - liveRef.f.kps[2*i+1] * h / liveRef.h)); }
+  let nh = 0, nc = 0; for (let c = 0; c < GX * GY; c++) { nh += has[c]; nc += com[c]; }
+  res.overlap = nh ? nc / nh : 0;
+  sh.sort((a, b) => a - b); res.shift = sh[sh.length >> 1] / w;
+  res.corners = hull(pts);
   return res;
 }
 

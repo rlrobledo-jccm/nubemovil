@@ -5,16 +5,30 @@
   const SfM = {};
 
   // ---------- Rasgos (OpenCV.js) ----------
+  // ORB repartido en una rejilla de teselas: evita que los puntos se concentren en unas pocas zonas muy contrastadas
   SfM.extractFeatures = (cv, gray, w, h, nfeat = 4000) => {
     const img = new cv.Mat(h, w, cv.CV_8UC1); img.data.set(gray);
-    const orb = new cv.ORB(nfeat, 1.2, 8, 31, 0, 2, cv.ORB_HARRIS_SCORE, 31, 12);
-    const kp = new cv.KeyPointVector(), desc = new cv.Mat(), mask = new cv.Mat();
-    orb.detectAndCompute(img, mask, kp, desc);
-    const n = kp.size(), kps = new Float32Array(n * 2);
-    for (let i = 0; i < n; i++) { const k = kp.get(i); kps[2*i] = k.pt.x; kps[2*i+1] = k.pt.y; }
-    const d = new Uint8Array(desc.data.length); d.set(desc.data);
-    img.delete(); orb.delete(); kp.delete(); desc.delete(); mask.delete();
-    return { kps, desc: d, n };
+    const gx = w >= h ? (w > 700 ? 5 : 4) : (h > 700 ? 4 : 3), gy = w >= h ? (w > 700 ? 4 : 3) : (h > 700 ? 5 : 4);
+    const per = Math.ceil(nfeat / (gx * gy) * 1.15), M = 32;
+    const kpsArr = [], descs = [];
+    for (let ty = 0; ty < gy; ty++) for (let tx = 0; tx < gx; tx++) {
+      const x0 = Math.floor(tx * w / gx), x1 = Math.floor((tx + 1) * w / gx), y0 = Math.floor(ty * h / gy), y1 = Math.floor((ty + 1) * h / gy);
+      const rx0 = Math.max(0, x0 - M), ry0 = Math.max(0, y0 - M), rx1 = Math.min(w, x1 + M), ry1 = Math.min(h, y1 + M);
+      const roi = img.roi(new cv.Rect(rx0, ry0, rx1 - rx0, ry1 - ry0));
+      const orb = new cv.ORB(per, 1.2, 6, 31, 0, 2, cv.ORB_HARRIS_SCORE, 31, 7);
+      const kp = new cv.KeyPointVector(), desc = new cv.Mat(), mask = new cv.Mat();
+      orb.detectAndCompute(roi, mask, kp, desc);
+      for (let i = 0; i < kp.size(); i++) {
+        const k = kp.get(i), x = k.pt.x + rx0, y = k.pt.y + ry0;
+        if (x < x0 || x >= x1 || y < y0 || y >= y1) continue;
+        kpsArr.push(x, y); descs.push(desc.data.subarray(i * 32, i * 32 + 32).slice());
+      }
+      roi.delete(); orb.delete(); kp.delete(); desc.delete(); mask.delete();
+    }
+    img.delete();
+    const n = descs.length, d = new Uint8Array(n * 32);
+    descs.forEach((x, i) => d.set(x, i * 32));
+    return { kps: Float32Array.from(kpsArr), desc: d, n };
   };
 
   function descMat(cv, f) { const m = new cv.Mat(f.n, 32, cv.CV_8UC1); m.data.set(f.desc); return m; }
@@ -64,6 +78,26 @@
       ma.delete(); mb.delete(); mask.delete(); H.delete();
     }
     return { matches: inl, R: pose.R, t: pose.t, good: pose.good, medAngle: angles.length ? angles[angles.length >> 1] : 0, hRatio };
+  };
+
+  // Paralaje robusto: residuo angular mediano tras ajustar la mejor rotación pura (Kabsch) a los rayos.
+  // Se usa el percentil 75 (zonas cercanas). Un giro sin desplazamiento da ≈0°.
+  SfM.rotationParallax = (p1, p2) => {
+    const b1 = p1.map(p => LA.normalize([p[0], p[1], 1])), b2 = p2.map(p => LA.normalize([p[0], p[1], 1]));
+    let use = b1.map((_, i) => i), R = LA.eye3(), med = 0;
+    for (let it = 0; it < 3; it++) {
+      const M = new Float64Array(9);
+      for (const i of use) for (let a = 0; a < 3; a++) for (let b = 0; b < 3; b++) M[a*3+b] += b2[i][a] * b1[i][b];
+      const { U, V } = LA.svd3(M); let Rt = LA.mul3(U, LA.t3(V));
+      if (LA.det3(Rt) < 0) { const U2 = Float64Array.from(U); U2[2] *= -1; U2[5] *= -1; U2[8] *= -1; Rt = LA.mul3(U2, LA.t3(V)); }
+      R = Rt;
+      const res = b1.map((v, i) => Math.acos(Math.min(1, LA.dot(LA.mv3(R, v), b2[i]))));
+      const srt = res.slice().sort((a, b) => a - b); med = srt[Math.floor(srt.length * 0.75)];
+      const cut = srt[Math.floor(srt.length * 0.7)];
+      use = res.map((r, i) => [r, i]).filter(([r]) => r <= cut).map(([, i]) => i);
+      if (use.length < 5) break;
+    }
+    return med;
   };
 
   // ---------- Pistas (union-find) ----------
@@ -283,13 +317,14 @@
     runBA(15, false);
 
     // registrar el resto de imágenes
-    let nextGlobal = 8;
+    let nextGlobal = 8; const failedAt = new Map();
     for (;;) {
       if (opts && opts.onStep) await opts.onStep();
       let best = -1, bestCnt = 0;
       for (let im = 0; im < N; im++) {
         if (cams[im]) continue;
         let c = 0; for (let k = 0; k < feats[im].n; k++) { const t = kpTrack[im][k]; if (t >= 0 && points.has(t)) c++; }
+        if (failedAt.has(im) && c < failedAt.get(im) * 1.3 + 10) continue;
         if (c > bestCnt) { bestCnt = c; best = im; }
       }
       if (best < 0 || bestCnt < 12) break;
@@ -297,7 +332,11 @@
       const obj = [], img = [];
       for (let k = 0; k < feats[best].n; k++) { const t = kpTrack[best][k]; if (t >= 0 && points.has(t)) { obj.push(...points.get(t).X); img.push(...kpXY(best, k)); } }
       const pose = SfM.solvePnP(cv, obj, img, K);
-      if (!pose || pose.inliers < 12) { log(`Foto ${best + 1}: no se pudo registrar (pocas correspondencias)`); kpTrack[best].fill(-1); continue; }
+      const nCorr = obj.length / 3;
+      if (!pose || pose.inliers < Math.max(20, 0.3 * nCorr)) {
+        failedAt.set(best, bestCnt); // se reintentará si aparecen más puntos comunes
+        log(`Foto ${best + 1}: aún no se puede situar (${pose ? pose.inliers : 0}/${nCorr} correspondencias coherentes)`); continue;
+      }
       cams[best] = { R: pose.R, t: pose.t }; order.push(best);
       const nNew = triangulateNew();
       const nr = order.length;
