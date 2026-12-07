@@ -275,3 +275,84 @@
     return buf;
   };
 })(typeof self !== 'undefined' ? self : globalThis);
+
+// ---- Georreferenciación con el GPS de las fotos ----
+(function (G) {
+  'use strict';
+  const P = G.Pipeline;
+  // WGS84/ETRS89 geográficas -> UTM (fórmulas de Krüger, precisión mm)
+  P.toUTM = (lat, lon, zone) => {
+    const a = 6378137, f = 1 / 298.257222101, k0 = 0.9996;
+    zone = zone || Math.floor((lon + 180) / 6) + 1;
+    const lon0 = ((zone - 1) * 6 - 180 + 3) * Math.PI / 180, phi = lat * Math.PI / 180, lam = lon * Math.PI / 180 - lon0;
+    const n = f / (2 - f), A = a / (1 + n) * (1 + n * n / 4 + n ** 4 / 64);
+    const al = [n / 2 - 2 * n * n / 3 + 5 * n ** 3 / 16, 13 * n * n / 48 - 3 * n ** 3 / 5, 61 * n ** 3 / 240];
+    const e2 = f * (2 - f), e = Math.sqrt(e2);
+    const t = Math.sinh(Math.atanh(Math.sin(phi)) - e * Math.atanh(e * Math.sin(phi)));
+    const xi = Math.atan2(t, Math.cos(lam)), eta = Math.atanh(Math.sin(lam) / Math.sqrt(1 + t * t));
+    let E = eta, N = xi;
+    for (let j = 1; j <= 3; j++) { E += al[j-1] * Math.cos(2*j*xi) * Math.sinh(2*j*eta); N += al[j-1] * Math.sin(2*j*xi) * Math.cosh(2*j*eta); }
+    return { E: 500000 + k0 * A * E, N: (lat < 0 ? 10000000 : 0) + k0 * A * N, zone };
+  };
+
+  // Ajusta la nube local (Z arriba) a las posiciones GPS de las cámaras: giro en planta + traslación (+ escala si no hay otra)
+  // gps[i] = {lat, lon, alt, acc} por índice de foto. Devuelve null si no hay datos suficientes.
+  P.georef = (res, gps) => {
+    if (!gps || !res.cams) return null;
+    const b = res.basis, pts = [];
+    res.cams.forEach((c, i) => {
+      const g = gps[i]; if (!c || !g || !(g.acc < 50)) return;
+      const d = [c.C[0] - b.o[0], c.C[1] - b.o[1], c.C[2] - b.o[2]];
+      const L = [d[0]*b.x[0] + d[1]*b.x[1] + d[2]*b.x[2], d[0]*b.y[0] + d[1]*b.y[1] + d[2]*b.y[2], d[0]*b.z[0] + d[1]*b.z[1] + d[2]*b.z[2]];
+      pts.push({ L, g, w: 1 / Math.max(1, g.acc) ** 2 });
+    });
+    if (pts.length < 3) return null;
+    const lonM = pts.reduce((s, p) => s + p.g.lon, 0) / pts.length, latM = pts.reduce((s, p) => s + p.g.lat, 0) / pts.length;
+    const zone = Math.floor((lonM + 180) / 6) + 1;
+    pts.forEach(p => { const u = P.toUTM(p.g.lat, p.g.lon, zone); p.U = [u.E, u.N, p.g.alt]; });
+    const W = pts.reduce((s, p) => s + p.w, 0);
+    const mL = [0, 1].map(k => pts.reduce((s, p) => s + p.w * p.L[k], 0) / W), mU = [0, 1].map(k => pts.reduce((s, p) => s + p.w * p.U[k], 0) / W);
+    // número complejo a = Σ w·conj(zL)·zU / Σ w·|zL|²
+    let re = 0, im = 0, den = 0;
+    for (const p of pts) { const x = p.L[0] - mL[0], y = p.L[1] - mL[1], X = p.U[0] - mU[0], Y = p.U[1] - mU[1];
+      re += p.w * (x * X + y * Y); im += p.w * (x * Y - y * X); den += p.w * (x * x + y * y); }
+    const theta = Math.atan2(im, re);
+    const s = res.scaled ? 1 : (den > 0 ? Math.hypot(re, im) / den : 1);
+    const c = Math.cos(theta), sn = Math.sin(theta);
+    const tE = mU[0] - s * (c * mL[0] - sn * mL[1]), tN = mU[1] - s * (sn * mL[0] + c * mL[1]);
+    const alts = pts.filter(p => p.g.alt != null && isFinite(p.g.alt));
+    const tZ = alts.length ? alts.map(p => p.g.alt - s * p.L[2]).sort((a, b) => a - b)[alts.length >> 1] : 0;
+    let ss = 0, ext = 0;
+    for (const p of pts) { const E = s * (c * p.L[0] - sn * p.L[1]) + tE, N = s * (sn * p.L[0] + c * p.L[1]) + tN; ss += (E - p.U[0]) ** 2 + (N - p.U[1]) ** 2; }
+    for (const p of pts) for (const q of pts) ext = Math.max(ext, s * Math.hypot(p.L[0] - q.L[0], p.L[1] - q.L[1]));
+    const rms = Math.sqrt(ss / pts.length), accM = pts.reduce((a, p) => a + p.g.acc, 0) / pts.length;
+    const sig = Math.max(rms, accM), errH = sig / Math.sqrt(pts.length), rel = ext > 0 ? 3.5 * sig / (Math.sqrt(pts.length) * ext) : Infinity;
+    return { zone, epsg: (zone >= 28 && zone <= 38 && latM > 0) ? 25800 + zone : (latM >= 0 ? 32600 : 32700) + zone,
+      datum: (zone >= 28 && zone <= 38 && latM > 0) ? 'ETRS89' : 'WGS84', s, theta, tE, tN, tZ, hasAlt: alts.length > 0,
+      n: pts.length, rms, extent: ext, posErr: errH, yawErrDeg: Math.min(180, rel * 180 / Math.PI),
+      scaleErr: !res.scaled ? rel : null, scaleFromGPS: !res.scaled };
+  };
+  P.applyGeoref = (pos, g) => {
+    const out = new Float64Array(pos.length), c = Math.cos(g.theta), sn = Math.sin(g.theta), s = g.s;
+    for (let i = 0; i < pos.length; i += 3) {
+      const x = pos[i], y = pos[i+1], z = pos[i+2];
+      out[i] = s * (c * x - sn * y) + g.tE; out[i+1] = s * (sn * x + c * y) + g.tN; out[i+2] = s * z + g.tZ;
+    }
+    return out;
+  };
+
+  // LAS con VLR GeoKeyDirectory (EPSG) para que QGIS/CloudCompare reconozcan el sistema de referencia
+  const toLASplain = P.toLAS;
+  P.toLAS = (oc, opts = {}) => {
+    if (!opts.epsg) return toLASplain(oc);
+    const base = new Uint8Array(toLASplain(oc)), HS = 227, VH = 54, keys = [1, 1, 0, 3, 1024, 0, 1, 1, 1025, 0, 1, 1, 3072, 0, 1, opts.epsg];
+    const vlrLen = keys.length * 2, off = HS + VH + vlrLen;
+    const out = new Uint8Array(base.length + VH + vlrLen), dv = new DataView(out.buffer);
+    out.set(base.subarray(0, HS), 0); out.set(base.subarray(HS), off);
+    dv.setUint32(96, off, true); dv.setUint32(100, 1, true);
+    out.set(new TextEncoder().encode('LASF_Projection'), HS + 2); dv.setUint16(HS + 18, 34735, true); dv.setUint16(HS + 20, vlrLen, true);
+    out.set(new TextEncoder().encode('GeoKeyDirectoryTag'), HS + 22);
+    keys.forEach((k, i) => dv.setUint16(HS + VH + 2 * i, k, true));
+    return out.buffer;
+  };
+})(typeof self !== 'undefined' ? self : globalThis);

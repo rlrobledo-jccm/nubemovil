@@ -110,7 +110,7 @@ async function addPhoto(blob, meta) {
 $('#file-import').onchange = async (e) => {
   const files = [...e.target.files].sort((a, b) => a.lastModified - b.lastModified || a.name.localeCompare(b.name));
   toast(`Importando ${files.length} fotos…`);
-  for (const f of files) { const ex = await self.readExifFocal(f); await addPhoto(f, { source: 'import', name: f.name, f35: ex.f35 || null }); }
+  for (const f of files) { const ex = await self.readExifFocal(f); await addPhoto(f, { source: 'import', name: f.name, f35: ex.f35 || null, gps: ex.gps || null }); }
   e.target.value = ''; renderProject();
 };
 
@@ -157,7 +157,7 @@ $('#btn-capture').onclick = async () => {
   } catch (e) { toast('No se pudo abrir la cámara: ' + e.message + '. Necesita HTTPS y permiso de cámara.', 5000); go('project'); return; }
   const v = $('#video'); v.srcObject = state.stream; await v.play();
   try { const tr = state.stream.getVideoTracks()[0], cap = tr.getCapabilities ? tr.getCapabilities() : {}; if (cap.zoom) await tr.applyConstraints({ advanced: [{ zoom: cap.zoom.min }] }); } catch (e) { /* opcional */ }
-  setupExposure();
+  setupExposure(); startGPS();
   $('#cap-count').textContent = state.photos.length;
   const last = state.photos[state.photos.length - 1];
   if (last) { await setLiveRef(last.blob); $('#ghost').src = URL.createObjectURL(last.thumb); $('#last-thumb').src = $('#ghost').src; }
@@ -181,7 +181,16 @@ function setupExposure() {
     inp.oninput = apply; apply();
   } catch (e) { /* sin control de exposición */ }
 }
+function startGPS() {
+  state.gps = null; $('#gps-badge').textContent = '';
+  if (!navigator.geolocation) return;
+  try { state.gpsWatch = navigator.geolocation.watchPosition((p) => {
+      state.gps = { lat: p.coords.latitude, lon: p.coords.longitude, alt: p.coords.altitude, acc: p.coords.accuracy, t: Date.now() };
+      $('#gps-badge').textContent = `GPS ±${Math.round(p.coords.accuracy)} m`;
+    }, () => { $('#gps-badge').textContent = 'sin GPS'; }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }); } catch (e) { /* */ }
+}
 function stopCamera() {
+  if (state.gpsWatch != null) { navigator.geolocation.clearWatch(state.gpsWatch); state.gpsWatch = null; }
   clearInterval(state.liveTimer); state.liveTimer = null;
   if (state.stream) { state.stream.getTracks().forEach(t => t.stop()); state.stream = null; }
 }
@@ -294,7 +303,8 @@ $('#shutter').onclick = async () => {
   $('#cam-wrap').classList.remove('flash'); void $('#cam-wrap').offsetWidth; $('#cam-wrap').classList.add('flash');
   const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.93));
   const r = state.live && state.photos.length ? state.live : null;
-  const meta = { source: 'camera', gravity: gravityCam(), overlap: r ? r.overlap : null, inliers: r ? r.inliers : null, parallax: r ? r.parallax : null, shift: r ? r.shift : null, f35: null };
+  const gpsNow = state.gps && Date.now() - state.gps.t < 10000 ? { ...state.gps } : null;
+  const meta = { source: 'camera', gravity: gravityCam(), gps: gpsNow, overlap: r ? r.overlap : null, inliers: r ? r.inliers : null, parallax: r ? r.parallax : null, shift: r ? r.shift : null, f35: null };
   meta.rotPrev = rotSinceShot(); motion.qShot = motion.q ? motion.q.slice() : null;
   const rec = await addPhoto(blob, meta);
   $('#cap-count').textContent = state.photos.length;
@@ -331,7 +341,7 @@ $('#btn-run').onclick = async () => {
   try { wake && wake.release(); } catch (e) { /* */ }
   if (res.type === 'error') { onProgress({ msg: '❌ ' + res.message, t: (Date.now() - procStart) / 1000 }); toast(res.message, 6000); return; }
   const n = res.pos.length / 3;
-  await DB.put('results', { projectId: p.id, n, pos: res.posD, col: res.col, cams: res.cams, basis: res.basis, scaled: res.scaled, scaleInfo: res.scaleInfo, nReg: res.nReg, nPhotos: photos.length, upFromSensor: res.upFromSensor, created: Date.now() });
+  await DB.put('results', { projectId: p.id, n, pos: res.posD, col: res.col, cams: res.cams, basis: res.basis, scaled: res.scaled, scaleInfo: res.scaleInfo, nReg: res.nReg, nPhotos: photos.length, upFromSensor: res.upFromSensor, gps: photos.map(x => x.meta.gps || null), created: Date.now() });
   p.hasCloud = true; await DB.put('projects', p);
   onProgress({ msg: `✅ ${n.toLocaleString('es-ES')} puntos · ${res.nReg}/${photos.length} fotos usadas` + (res.scaled ? ` · escala por marcador` : ' · sin escala (usa 📏 en el visor)'), t: (Date.now() - procStart) / 1000, frac: 1 });
   openViewer();
@@ -342,7 +352,7 @@ const V = { renderer: null, scene: null, camera: null, controls: null, points: n
 $('#btn-view').onclick = openViewer;
 async function openViewer() {
   const res = await DB.get('results', state.project.id); if (!res) return;
-  V.res = res; go('viewer');
+  V.res = res; V.useGeo = null; go("viewer");
   const canvas = $('#gl');
   V.renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
   V.renderer.setPixelRatio(Math.min(2, devicePixelRatio)); V.renderer.setSize(innerWidth, innerHeight, false);
@@ -396,7 +406,19 @@ function frameCloud() {
 }
 function updateInfo() {
   const r = V.res;
-  $('#vw-info').textContent = `${r.n.toLocaleString('es-ES')} puntos · ${r.nReg}/${r.nPhotos} fotos · ` + (r.scaled ? 'unidades: metros, Z arriba' : 'sin escala real (usa 📏)');
+  V.geo = Pipeline.georef(r, r.gps);
+  if (V.useGeo == null) V.useGeo = !!V.geo;
+  $('#vw-geo').hidden = !V.geo; $('#vw-geo').textContent = V.useGeo ? '🌍 UTM' : '📐 local';
+  let t = `${r.n.toLocaleString('es-ES')} puntos · ${r.nReg}/${r.nPhotos} fotos · ` + (r.scaled ? 'metros, Z arriba' : (V.geo ? 'escala por GPS' : 'sin escala real (usa 📏)'));
+  if (V.geo) { const g = V.geo;
+    t += ` · ${g.datum} UTM ${g.zone}N (EPSG:${g.epsg}): posición ±${g.posErr.toFixed(1)} m, rumbo ±${g.yawErrDeg.toFixed(0)}°` + (g.scaleFromGPS ? `, escala ±${(100 * g.scaleErr).toFixed(0)} %` : '') + (g.hasAlt ? '' : ', sin altitud'); }
+  $('#vw-info').textContent = t;
+}
+$('#vw-geo').onclick = () => { V.useGeo = !V.useGeo; updateInfo(); toast(V.useGeo ? 'Exportar en coordenadas UTM' : 'Exportar en coordenadas locales (origen en la primera foto)'); };
+function exportCloud() {
+  const r = V.res;
+  if (V.useGeo && V.geo) return { oc: { pos: Pipeline.applyGeoref(r.pos, V.geo), col: r.col }, epsg: V.geo.epsg, tag: `_UTM${V.geo.zone}` };
+  return { oc: { pos: r.pos, col: r.col }, epsg: null, tag: '' };
 }
 function stopViewer() {
   cancelAnimationFrame(V.raf);
@@ -407,9 +429,9 @@ function stopViewer() {
 window.addEventListener('resize', () => { if (!V.renderer) return; V.renderer.setSize(innerWidth, innerHeight, false); V.camera.aspect = innerWidth / innerHeight; V.camera.updateProjectionMatrix(); });
 $('#vw-size').oninput = (e) => { if (V.points) V.points.material.size = parseFloat(e.target.value); };
 $('#vw-cams').onclick = () => { V.showCams = !V.showCams; if (V.camsObj) V.camsObj.visible = V.showCams; };
-const exportName = (ext) => `${safeName(state.project.name)}${V.res.scaled ? '_m' : ''}.${ext}`;
-$('#vw-ply').onclick = () => download(Pipeline.toPLYoriented({ pos: V.res.pos, col: V.res.col }, V.res.scaled ? 'unidades metros, Z arriba' : 'sin escala, Z arriba'), exportName('ply'));
-$('#vw-las').onclick = () => download(Pipeline.toLAS({ pos: V.res.pos, col: V.res.col }), exportName('las'));
+const exportName = (ext, tag) => `${safeName(state.project.name)}${V.res.scaled || (V.useGeo && V.geo) ? '_m' : ''}${tag}.${ext}`;
+$('#vw-ply').onclick = () => { const e = exportCloud(); download(Pipeline.toPLYoriented(e.oc, e.epsg ? `EPSG:${e.epsg} metros` : (V.res.scaled ? 'unidades metros, Z arriba' : 'sin escala, Z arriba')), exportName('ply', e.tag)); };
+$('#vw-las').onclick = () => { const e = exportCloud(); download(Pipeline.toLAS(e.oc, { epsg: e.epsg }), exportName('las', e.tag)); };
 
 // Escala manual: tocar dos puntos y escribir su distancia real
 $('#vw-scale').onclick = () => { V.picking = true; V.picks = []; $('#vw-scale-box').hidden = false; $('#vw-scale-msg').textContent = 'Toca el primer punto en la nube (amplía antes para precisión).'; $('#vw-dist').hidden = true; $('#vw-scale-apply').hidden = true; };

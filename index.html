@@ -60,7 +60,7 @@
   <div id="expo-box" hidden><span>☀</span><input id="expo" type="range"><span id="expo-val"></span></div>
   <div id="clip-warn" hidden>Zonas quemadas (blanco puro): baja la exposición ☀</div>
   <div id="cam-bottom">
-    <div id="cap-count">0</div>
+    <div id="cap-count">0</div><small id="gps-badge"></small>
     <button id="shutter" aria-label="Disparar"></button>
     <img id="last-thumb" alt="">
   </div>
@@ -103,6 +103,7 @@
       <button id="vw-las">⬇ LAS</button>
       <button id="vw-scale">📏 Escalar con 2 puntos</button>
       <button id="vw-cams">🎥 Cámaras</button>
+      <button id="vw-geo" hidden>🌍 UTM</button>
     </div>
     <label class="inline">Tamaño de punto <input id="vw-size" type="range" min="1" max="8" step="0.5" value="2"></label>
     <div id="vw-scale-box" hidden>

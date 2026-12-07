@@ -110,3 +110,12 @@ Pulsa **A** en la pantalla de cámara. Haz tú la primera foto y después **cami
 - Si te pasas del paso o la zona común baja del 62 % sin que te hayas parado, el móvil vibra tres veces y muestra «¡para un momento!».
 - Si estás quieto pero aún no te has desplazado lo suficiente, no dispara.
 - Si el navegador no da acceso a los sensores (por ejemplo, porque se ha denegado el permiso en iPhone), dispara al alcanzar el paso elegido.
+
+## Georreferenciación (GPS)
+
+- Al capturar, la app guarda la posición GPS de cada foto. En la pantalla de cámara se muestra «GPS ±x m». En las fotos importadas, el GPS se lee del EXIF.
+- Al abrir la nube, si hay al menos 3 fotos con GPS, la app ajusta la nube a **UTM ETRS89** (EPSG:258xx; en España normalmente 25829, 25830 o 25831). El ajuste incluye el giro en planta, la traslación y la altitud. La escala se toma de los marcadores (o de los 2 puntos) si la hay; si no, se toma del GPS.
+- El visor muestra la precisión estimada de la posición, del rumbo y de la escala si sale del GPS. El botón 🌍 UTM / 📐 local elige en qué coordenadas exportar.
+- El **LAS lleva el EPSG incrustado** (GeoKeyDirectory), así que QGIS y CloudCompare lo sitúan directamente.
+- **Precisión esperable** con el GPS de un móvil (3–5 m): la posición de la nube queda en torno a ±1 m. El rumbo y la escala dependen del tamaño del recorrido. Alrededor de un árbol no sirven; usa marcadores para la escala. En una parcela de 30–50 m, el rumbo queda a unos pocos grados.
+- Prueba simulada: 30 fotos en un recorrido de 9 m con un ruido GPS de 3 m. Las cámaras quedaron a ±0,8 m de su posición real. La escala por GPS tuvo un error del 41 % (la app estimó ±38 %). Por eso, en recorridos cortos, la escala debe venir de los marcadores.
