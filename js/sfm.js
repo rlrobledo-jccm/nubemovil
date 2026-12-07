@@ -317,7 +317,26 @@
     runBA(15, false);
 
     // registrar el resto de imágenes
-    let nextGlobal = 8; const failedAt = new Map();
+    let nextGlobal = 8; const failedAt = new Map(), chainFailed = new Set();
+    const chainPose = (p, u, j) => {
+      // X_u = R·X_j + t (dirección unitaria)
+      let R, t, mm;
+      if (p.i === j) { R = p.R; t = Array.from(p.t); mm = p.matches; }
+      else { R = LA.t3(p.R); t = LA.scale(LA.mv3(R, p.t), -1); mm = p.matches.map(([a, b]) => [b, a]); }
+      const cj = cams[j], ratios = [];
+      for (const [a, b] of mm) {
+        const tid = kpTrack[j][a]; if (tid < 0 || !points.has(tid)) continue;
+        const Pj = Geo.toCam(cj.R, cj.t, points.get(tid).X); if (Pj[2] <= 0) continue;
+        const Xu = Geo.triangulate([{ R: LA.eye3(), t: [0, 0, 0], x: norm(K, ...kpXY(j, a)) }, { R, t, x: norm(K, ...kpXY(u, b)) }]);
+        if (!Xu || Xu[2] <= 0 || Geo.toCam(R, t, Xu)[2] <= 0) continue;
+        ratios.push(Pj[2] / Xu[2]);
+      }
+      if (ratios.length < 4) return null;
+      ratios.sort((x, y) => x - y); const sc = ratios[ratios.length >> 1];
+      const good = ratios.filter(r => Math.abs(r / sc - 1) < 0.25).length;
+      if (good < Math.max(3, 0.4 * ratios.length)) return null;
+      return { R: LA.mul3(R, cj.R), t: LA.add(LA.mv3(R, cj.t), LA.scale(t, sc)), n: good };
+    };
     for (;;) {
       if (opts && opts.onStep) await opts.onStep();
       let best = -1, bestCnt = 0;
@@ -327,23 +346,34 @@
         if (failedAt.has(im) && c < failedAt.get(im) * 1.3 + 10) continue;
         if (c > bestCnt) { bestCnt = c; best = im; }
       }
-      if (best < 0 || bestCnt < 12) break;
       if (opts.progress) opts.progress(order.length / N);
-      const obj = [], img = [];
-      for (let k = 0; k < feats[best].n; k++) { const t = kpTrack[best][k]; if (t >= 0 && points.has(t)) { obj.push(...points.get(t).X); img.push(...kpXY(best, k)); } }
-      const pose = SfM.solvePnP(cv, obj, img, K);
-      const nCorr = obj.length / 3;
-      if (!pose || pose.inliers < Math.max(20, 0.3 * nCorr)) {
-        failedAt.set(best, bestCnt); // se reintentará si aparecen más puntos comunes
-        log(`Foto ${best + 1}: aún no se puede situar (${pose ? pose.inliers : 0}/${nCorr} correspondencias coherentes)`); continue;
+      let pose = null, how = '';
+      if (best >= 0 && bestCnt >= 12) {
+        const obj = [], img = [];
+        for (let k = 0; k < feats[best].n; k++) { const t = kpTrack[best][k]; if (t >= 0 && points.has(t)) { obj.push(...points.get(t).X); img.push(...kpXY(best, k)); } }
+        const pp = SfM.solvePnP(cv, obj, img, K), nCorr = obj.length / 3;
+        if (pp && pp.inliers >= Math.max(20, 0.3 * nCorr)) { pose = pp; how = `${pp.inliers} inliers PnP`; }
+        else failedAt.set(best, bestCnt);
       }
+      if (!pose) {
+        // Encadenado: pose relativa (matriz esencial) con una foto vecina ya situada + escala con los pocos puntos comunes
+        const cands = [];
+        for (const p of pairs) { if (cams[p.i] && !cams[p.j] && !chainFailed.has(p.j + ',' + order.length)) cands.push([p, p.j, p.i]); if (cams[p.j] && !cams[p.i] && !chainFailed.has(p.i + ',' + order.length)) cands.push([p, p.i, p.j]); }
+        cands.sort((a, b) => b[0].matches.length - a[0].matches.length);
+        for (const [p, u, j] of cands) {
+          const ch = chainPose(p, u, j);
+          if (ch) { best = u; pose = ch; how = `encadenada con la foto ${j + 1} (${ch.n} puntos de escala)`; break; }
+          chainFailed.add(u + ',' + order.length);
+        }
+      }
+      if (!pose) break;
       cams[best] = { R: pose.R, t: pose.t }; order.push(best);
       const nNew = triangulateNew();
       const nr = order.length;
       // BA global en hitos (3,5,8,12,18,27,...) y local en el resto -> escala a cientos de fotos
       const ba = (nr <= 5 || nr >= nextGlobal) ? runBA(8, true) : localBA(6);
       if (nr >= nextGlobal) nextGlobal = Math.ceil(nextGlobal * 1.5);
-      log(`Foto ${best + 1} registrada (${pose.inliers} inliers PnP, +${nNew} puntos, error ${ba.endRMS.toFixed(2)} px)`);
+      log(`Foto ${best + 1} registrada (${how}, +${nNew} puntos, error ${ba.endRMS.toFixed(2)} px)`);
     }
     triangulateNew();
     const fin = runBA(30, true);

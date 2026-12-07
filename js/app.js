@@ -246,7 +246,7 @@ function frameStats() {
   const gyroOk = motion.rate == null || now - (motion.rateT || 0) > 1000 || motion.rate < 40;
   if (!(imgStill && gyroOk)) still.since = now;
   const maxSharp = Math.max(...still.sharp.map(x => x[1]));
-  const st = { clip: clip / n, mean: sum / n, sharp, sharpOk: sharp >= 0.55 * maxSharp, stillMs: now - still.since, diff };
+  const st = { clip: clip / n, mean: sum / n, sharp, sharpOk: sharp >= 0.6 * maxSharp, stillMs: now - still.since, diff };
   still.last = st;
   $('#clip-warn').hidden = st.clip < 0.06 || expo.auto && !!expo.ec;
   autoExposure(st);
@@ -310,26 +310,28 @@ function renderAuto() {
 $('#auto-toggle').onclick = () => { auto.on = !auto.on; renderAuto();
   toast(auto.on ? (state.photos.length ? 'Automático: camina y detente; disparará al quedarte quieto' : 'Automático: haz tú la primera foto; luego camina y detente') : 'Disparo manual', 3500); };
 document.querySelectorAll('#auto-box [data-step]').forEach(b => b.onclick = () => { state.project.autoStep = b.dataset.step; DB.put('projects', state.project); renderAuto(); });
+// Disparo automático tolerante: no exige quietud total (en mano siempre hay temblor).
+// Dispara cuando hay zona común y desplazamiento suficiente y la imagen está nítida (sin desenfoque por movimiento).
 async function autoCheck(r) {
   if (!auto.on || auto.shooting || !state.photos.length || !r) { $('#auto-state').textContent = ''; return; }
-  const T = AUTO_T[autoStep()], par = r.parallax || 0, j = judge(r), st = still.last || { stillMs: 0, sharpOk: true };
-  const sj = shown.j || j; const valid = sj.cls === 'ok' || (sj.cls === 'warn' && /dispara ya|desplázate un poco más/.test(sj.txt) && r.parallax >= 0.5);
-  const enough = par >= 0.6 * T || r.overlap <= 0.7;       // desplazamiento suficiente para el paso elegido
-  const quiet = st.stillMs >= 350 && st.sharpOk;              // parado ~0,35 s y sin desenfoque
+  const T = AUTO_T[autoStep()], par = r.parallax || 0, st = still.last || { sharpOk: true };
+  const linked = r.inliers >= 15 && r.overlap >= 0.15 && par <= 20;
+  const enough = par >= 0.6 * T || r.overlap <= 0.6;
+  const gyroOk = motion.rate == null || Date.now() - (motion.rateT || 0) > 1000 || motion.rate < 60;
+  const now = Date.now();
+  if (linked && enough) { if (!auto.readySince) auto.readySince = now; } else auto.readySince = 0;
+  const waited = auto.readySince ? now - auto.readySince : 0;
+  const sharpEnough = (st.sharpOk && gyroOk) || waited > 2500; // si en 2,5 s no hay un instante nítido, dispara igualmente
   const mark = (ok) => ok ? '✓' : '✗';
-  $('#auto-state').textContent = `solape ${mark(valid)} · paso ${mark(enough)} ${par.toFixed(1)}/${T}° · quieto ${mark(quiet)}`;
-  if (!valid || !enough || Date.now() - auto.last < 1000) return;
-  if (!quiet) {
-    if ((par >= 1.3 * T || r.overlap <= 0.55) && Date.now() - auto.warned > 2500) { auto.warned = Date.now(); if (navigator.vibrate) navigator.vibrate([60, 60, 60]); }
-    return;
-  }
+  $('#auto-state').textContent = `solape ${mark(linked)} · paso ${mark(enough)} · nítida ${mark(sharpEnough)}`;
+  if (!linked || !enough || !sharpEnough || now - auto.last < 1200) return;
   auto.shooting = true;
-  try { await $('#shutter').onclick(); auto.last = Date.now(); } finally { auto.shooting = false; }
+  try { await $('#shutter').onclick(); auto.last = Date.now(); auto.readySince = 0; } finally { auto.shooting = false; }
 }
 // Suavizado del indicador: mediana de las últimas 4 mediciones (el emparejamiento en vivo es ruidoso)
 const hist = [];
 function smoothLive(r) {
-  hist.push(r); if (hist.length > 4) hist.shift();
+  hist.push(r); if (hist.length > 6) hist.shift();
   const med = (k) => { const a = hist.map(x => x[k] || 0).sort((x, y) => x - y); return a[a.length >> 1]; };
   return { ...r, overlap: med('overlap'), parallax: med('parallax'), inliers: med('inliers') };
 }
@@ -345,27 +347,29 @@ function stableJudge(r) {
 function judge(r) {
   if (!r) return { cls: 'ok', txt: 'Primera foto: encuadra la zona y dispara', color: 'var(--ok)' };
   const o = Math.round(r.overlap * 100), par = r.parallax || 0;
-  if (r.inliers < 20) return { cls: 'bad', txt: 'Sin zona común con la foto anterior: vuelve hacia donde la hiciste', color: 'var(--bad)' };
-  if (o < 20) return { cls: 'bad', txt: `Zona común ${o} %: muy poca, retrocede un poco`, color: 'var(--bad)' };
-  const rot = rotSinceShot();
-  if (par < 0.7) {
-    // poca zona común + sin paralaje: el objeto cercano ya no coincide (paso demasiado grande), solo coincide el fondo lejano
-    if (r.overlap < 0.5 || r.inliers < 60) return { cls: 'bad', txt: `Paso demasiado grande: el objeto ya no coincide (zona común ${o} %). Retrocede hasta la mitad del paso`, color: 'var(--bad)' };
-    if (rot != null && rot > 4) return { cls: 'warn', txt: `Has girado ${rot.toFixed(0)}° sin desplazarte: camina 1–2 pasos (de lado o alrededor)`, color: 'var(--warn)' };
-    return { cls: 'warn', txt: `Zona común ${o} %, ángulo ${par.toFixed(1)}°: desplázate un poco más`, color: 'var(--warn)' };
+  if (r.inliers < 15 || o < 15) return { cls: 'bad', txt: 'Sin zona común con la foto anterior: vuelve hacia donde la hiciste', color: 'var(--bad)' };
+  if (par < 0.5) {
+    if (r.overlap < 0.5) return { cls: 'bad', txt: `Paso demasiado grande (zona común ${o} %): retrocede un poco`, color: 'var(--bad)' };
+    const rot = rotSinceShot();
+    if (rot != null && rot > 6) return { cls: 'warn', txt: `Has girado ${rot.toFixed(0)}° sin desplazarte: camina en vez de girar`, color: 'var(--warn)' };
+    return { cls: 'warn', txt: `Zona común ${o} %: desplázate un poco más`, color: 'var(--warn)' };
   }
-  if (par > 10) return { cls: 'warn', txt: `Ángulo ${par.toFixed(0)}° respecto a la anterior: demasiado, retrocede un poco`, color: 'var(--warn)' };
-  if (o < 35) return { cls: 'warn', txt: `Zona común ${o} %, ángulo ${par.toFixed(0)}°: dispara ya`, color: 'var(--warn)' };
-  return { cls: 'ok', txt: `Zona común ${o} %, ángulo ${par.toFixed(0)}°: ¡bien! dispara`, color: 'var(--ok)' };
+  if (par > 20) return { cls: 'warn', txt: `Demasiado ángulo (${par.toFixed(0)}°): retrocede un poco`, color: 'var(--warn)' };
+  return { cls: 'ok', txt: `Zona común ${o} %, ángulo ${par.toFixed(0)}°: bien`, color: 'var(--ok)' };
 }
+let diag = false;
+$('#ov-box').onclick = () => { diag = !diag; toast(diag ? 'Diagnóstico activado (toca la barra para quitarlo)' : 'Diagnóstico desactivado'); };
 function showOverlap(r) {
-  const j = r ? stableJudge(r) : judge(r);
+  const j = { ...(r ? stableJudge(r) : judge(r)) };
+  if (diag) { const st = still.last || {}, raw = hist[hist.length - 1] || {};
+    j.txt = `inl ${raw.inliers ?? '-'}→${r ? r.inliers : '-'} · solape ${raw.overlap != null ? Math.round(raw.overlap * 100) : '-'}→${r ? Math.round(r.overlap * 100) : '-'}% · áng ${raw.parallax != null ? raw.parallax.toFixed(1) : '-'}→${r ? (r.parallax || 0).toFixed(1) : '-'}° · nitidez ${st.sharp ? Math.round(st.sharp) : '-'}${st.sharpOk ? '✓' : '✗'} · giro ${motion.rate != null ? Math.round(motion.rate) : '-'}°/s · expo ${expo.ec ? expo.val.toFixed(1) : '-'}`; }
   $('#ov-fill').style.width = (r ? Math.round(r.overlap * 100) : 0) + '%'; $('#ov-fill').style.background = j.color;
   $('#ov-text').textContent = j.txt; $('#shutter').classList.toggle('ok', j.cls === 'ok');
   drawOverlay();
 }
 function drawOverlay() {
   const o = $('#overlay'), ctx = o.getContext('2d'); ctx.clearRect(0, 0, o.width, o.height);
+  return; // el contorno de la zona común saltaba con el temblor: se muestra solo la barra
   const r = state.live; if (!r || !r.corners) return;
   const j = judge(r);
   ctx.lineWidth = 3 * devicePixelRatio; ctx.strokeStyle = getComputedStyle(document.body).getPropertyValue(j.color.slice(4, -1)) || '#fff';

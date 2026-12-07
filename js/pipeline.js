@@ -102,7 +102,7 @@
     if (opts.loop && N > 2 * win) for (let i = 0; i < win; i++) for (let j = N - win; j < N; j++) if (j - i > win) cand.push([i, j]);
     for (let c = 0; c < cand.length; c++) {
       const [i, j] = cand[c];
-      const m = SfM.matchFeatures(cv, feats[i], feats[j]);
+      const m = SfM.matchFeatures(cv, feats[i], feats[j], opts.ratio || 0.8);
       const v = SfM.verifyPair(feats[i], feats[j], m, K, 2.5, cv);
       if (v) { v.i = i; v.j = j; pairs.push(v); }
       if (v && j === i + 1 && v.medAngle * 180 / Math.PI < 0.7) log(`⚠️ Entre las fotos ${i + 1} y ${j + 1} casi no hay desplazamiento (paralaje ${(v.medAngle * 180 / Math.PI).toFixed(2)}°): ¿giraste sin moverte?`);
