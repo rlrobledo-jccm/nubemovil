@@ -17,6 +17,13 @@
     }
     return { rgba: out, w: ow, h: oh, s: ow / w };
   };
+  // Realce de contraste local (CLAHE): recupera textura en zonas muy iluminadas o en sombra
+  P.enhance = (cv, gray, w, h) => {
+    if (!cv || !cv.CLAHE || (typeof process !== 'undefined' && process.env && process.env.NOCLAHE)) return gray;
+    const m = new cv.Mat(h, w, cv.CV_8UC1); m.data.set(gray);
+    const c = new cv.CLAHE(2.5, new cv.Size(8, 8)), o = new cv.Mat(); c.apply(m, o);
+    const out = new Uint8Array(o.data); m.delete(); o.delete(); c.delete(); return out;
+  };
   P.gray = (rgba, n) => { const g = new Uint8Array(n); for (let i = 0; i < n; i++) g[i] = (rgba[4*i]*77 + rgba[4*i+1]*150 + rgba[4*i+2]*29) >> 8; return g; };
 
   // Focal en píxeles a partir de la focal equivalente 35 mm (referida a la diagonal)
@@ -76,7 +83,7 @@
     let W = 0, H = 0;
     for (let i = 0; i < N; i++) {
       const im = await src.load(i, featDim);
-      const r = P.resizeRGBA(im.rgba, im.w, im.h, featDim); r.gray = P.gray(r.rgba, r.w * r.h);
+      const r = P.resizeRGBA(im.rgba, im.w, im.h, featDim); r.gray = P.enhance(cv, P.gray(r.rgba, r.w * r.h), r.w, r.h);
       if (i === 0) { W = r.w; H = r.h; }
       else if (r.w !== W || r.h !== H) throw new Error(`La foto ${i + 1} tiene otra resolución u orientación. Usa todas en la misma orientación.`);
       feats.push(SfM.extractFeatures(cv, r.gray, r.w, r.h, opts.nfeat || 4000));
@@ -129,7 +136,7 @@
         if (cache.has(i)) return cache.get(i);
         const im = await src.load(i, Math.max(featDim, denseDim));
         const r0 = P.resizeRGBA(im.rgba, im.w, im.h, featDim), d = P.resizeRGBA(r0.rgba, r0.w, r0.h, denseDim);
-        d.gray = P.gray(d.rgba, d.w * d.h);
+        d.gray = P.enhance(cv, P.gray(d.rgba, d.w * d.h), d.w, d.h);
         cache.set(i, d); if (cache.size > 3) cache.delete(cache.keys().next().value);
         return d;
       };

@@ -94,3 +94,10 @@ Casi siempre significa que las fotos se hicieron **girando el móvil desde el mi
 - La barra de la cámara mide la **zona común** con la foto anterior y el **ángulo de paralaje** (cuánto ha cambiado el punto de vista). En verde, dispara. En ámbar con «demasiado», retrocede un poco.
 - Marca «recorrido cerrado» al procesar para unir la última foto con la primera.
 - En la prueba sintética (36 fotos alrededor de un tronco a 2,5 m), se situaron 36/36 cámaras con un error de ±1 cm. Con pasos de 15° la conexión ya falla en algunas zonas.
+
+## Luz y contraste
+
+- La app aplica **realce de contraste local (CLAHE)** antes de buscar puntos y de calcular la profundidad, para recuperar textura en zonas muy iluminadas y en sombras. En una prueba con media imagen casi quemada se pasó de 11 a 17 fotos enlazadas, y de 1.300 a 4.600 puntos.
+- Mientras capturas, aparece un aviso rojo si más del 6 % de la imagen está **quemada** (blanco puro). En Android (Chrome) aparece también un control **☀ de exposición**: bájalo hasta que desaparezca el aviso. La app lo recuerda para todo el levantamiento.
+- En iPhone, la web no puede controlar la exposición. Otra opción es hacer las fotos con la cámara nativa del móvil (con HDR) y usar «Importar fotos», aunque así se pierde la guía de solape en vivo.
+- Lo ideal es un cielo cubierto o tener el sol a la espalda, evitando el contraluz. Lo que sale blanco puro no tiene textura y no se puede reconstruir.

@@ -53,6 +53,8 @@
     <div id="ov-box"><div id="ov-bar"><div id="ov-fill"></div><div class="tick t60"></div><div class="tick t85"></div></div><div id="ov-text">Primera foto: encuadra la escena</div></div>
     <button class="round" id="ghost-toggle" title="Fantasma de la foto anterior">👻</button>
   </div>
+  <div id="expo-box" hidden><span>☀</span><input id="expo" type="range"><span id="expo-val"></span></div>
+  <div id="clip-warn" hidden>Zonas quemadas (blanco puro): baja la exposición ☀</div>
   <div id="cam-bottom">
     <div id="cap-count">0</div>
     <button id="shutter" aria-label="Disparar"></button>
@@ -115,6 +117,7 @@
     <li><b>Misma orientación</b> (todas en vertical o todas en horizontal) y sin zoom.</li>
     <li><b>Escala:</b> coloca uno o varios marcadores impresos en la escena (planos, bien visibles en varias fotos) e indica su lado al procesar. También puedes escalar después marcando dos puntos de distancia conocida.</li>
     <li><b>Recorridos largos:</b> camina de forma continua; para cerrar una vuelta, termina viendo lo mismo que al principio y marca «recorrido cerrado».</li>
+    <li><b>Luz:</b> si aparece «zonas quemadas», baja la exposición con el control ☀. Mejor con cielo cubierto o con el sol a la espalda; evita el contraluz y el sol directo sobre una parte del objeto. Las zonas blanco puro no tienen textura y no se pueden reconstruir.</li>
     <li>Evita superficies lisas sin textura, reflejos y elementos que se muevan (ramas con viento, personas).</li>
   </ol>
   <form method="dialog"><button class="primary">Entendido</button></form>

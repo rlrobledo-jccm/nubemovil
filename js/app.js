@@ -149,6 +149,7 @@ $('#btn-capture').onclick = async () => {
   } catch (e) { toast('No se pudo abrir la cámara: ' + e.message + '. Necesita HTTPS y permiso de cámara.', 5000); go('project'); return; }
   const v = $('#video'); v.srcObject = state.stream; await v.play();
   try { const tr = state.stream.getVideoTracks()[0], cap = tr.getCapabilities ? tr.getCapabilities() : {}; if (cap.zoom) await tr.applyConstraints({ advanced: [{ zoom: cap.zoom.min }] }); } catch (e) { /* opcional */ }
+  setupExposure();
   $('#cap-count').textContent = state.photos.length;
   const last = state.photos[state.photos.length - 1];
   if (last) { await setLiveRef(last.blob); $('#ghost').src = URL.createObjectURL(last.thumb); $('#last-thumb').src = $('#ghost').src; }
@@ -156,6 +157,21 @@ $('#btn-capture').onclick = async () => {
   motion.qShot = motion.q ? motion.q.slice() : null;
   layoutOverlay(); state.liveTimer = setInterval(liveTick, 300);
 };
+// Compensación de exposición (Chrome Android; en iOS no está disponible desde la web)
+function setupExposure() {
+  const box = $('#expo-box'), inp = $('#expo'); box.hidden = true;
+  try {
+    const tr = state.stream.getVideoTracks()[0], cap = tr.getCapabilities ? tr.getCapabilities() : {};
+    if (!cap.exposureCompensation) return;
+    const ec = cap.exposureCompensation; inp.min = ec.min; inp.max = ec.max; inp.step = ec.step || 0.1;
+    const saved = state.project.expo != null ? state.project.expo : 0;
+    inp.value = Math.min(ec.max, Math.max(ec.min, saved)); box.hidden = false;
+    const apply = async () => { const v = parseFloat(inp.value); $('#expo-val').textContent = (v > 0 ? '+' : '') + v.toFixed(1) + ' EV';
+      try { await tr.applyConstraints({ advanced: [{ exposureCompensation: v }] }); } catch (e) { /* */ }
+      state.project.expo = v; DB.put('projects', state.project); };
+    inp.oninput = apply; apply();
+  } catch (e) { /* sin control de exposición */ }
+}
 function stopCamera() {
   clearInterval(state.liveTimer); state.liveTimer = null;
   if (state.stream) { state.stream.getTracks().forEach(t => t.stop()); state.stream = null; }
@@ -185,9 +201,13 @@ async function setLiveRef(blob) {
   await ask({ type: 'live-ref', ...g }, [g.gray.buffer]);
 }
 async function liveTick() {
-  const v = $('#video'); if (state.liveBusy || !v.videoWidth || !workerReady || !state.photos.length) return;
+  const v = $('#video'); if (state.liveBusy || !v.videoWidth || !workerReady) return;
+  if (!state.photos.length) { const g = grabGray(v, v.videoWidth, v.videoHeight); let clip = 0; for (let i = 0; i < g.gray.length; i += 3) if (g.gray[i] >= 250) clip++; $('#clip-warn').hidden = clip * 3 / g.gray.length < 0.06; return; }
   state.liveBusy = true;
-  try { const g = grabGray(v, v.videoWidth, v.videoHeight); const r = await ask({ type: 'live', ...g }, [g.gray.buffer]); if (state.stream) { state.live = r; showOverlap(r); } }
+  try { const g = grabGray(v, v.videoWidth, v.videoHeight);
+    let clip = 0; for (let i = 0; i < g.gray.length; i += 3) if (g.gray[i] >= 250) clip++;
+    $('#clip-warn').hidden = clip * 3 / g.gray.length < 0.06;
+    const r = await ask({ type: 'live', ...g }, [g.gray.buffer]); if (state.stream) { state.live = r; showOverlap(r); } }
   finally { state.liveBusy = false; }
 }
 function judge(r) {

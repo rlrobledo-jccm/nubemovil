@@ -79,11 +79,11 @@ self.onmessage = async (ev) => {
     const cv = await ready;
     if (msg.type === 'init') { self.postMessage({ type: 'ready' }); return; }
     if (msg.type === 'live-ref') {
-      liveRef = msg.gray ? { f: SfM.extractFeatures(cv, msg.gray, msg.w, msg.h, 1500), w: msg.w, h: msg.h } : null;
+      liveRef = msg.gray ? { f: SfM.extractFeatures(cv, Pipeline.enhance(cv, msg.gray, msg.w, msg.h), msg.w, msg.h, 1500), w: msg.w, h: msg.h } : null;
       self.postMessage({ type: 'live-ref-ok', id: msg.id }); return;
     }
     if (msg.type === 'live') {
-      const f = SfM.extractFeatures(cv, msg.gray, msg.w, msg.h, 1500);
+      const f = SfM.extractFeatures(cv, Pipeline.enhance(cv, msg.gray, msg.w, msg.h), msg.w, msg.h, 1500);
       const r = liveOverlap(cv, f, msg.w, msg.h);
       self.postMessage({ type: 'live-result', id: msg.id, ...r }); return;
     }
