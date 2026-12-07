@@ -96,15 +96,25 @@
     for (let c = 0; c < cand.length; c++) {
       const [i, j] = cand[c];
       const m = SfM.matchFeatures(cv, feats[i], feats[j]);
-      const v = SfM.verifyPair(feats[i], feats[j], m, K);
+      const v = SfM.verifyPair(feats[i], feats[j], m, K, 2.5, cv);
       if (v) { v.i = i; v.j = j; pairs.push(v); }
-      log(`Emparejando ${i + 1}↔${j + 1}: ${v ? v.matches.length : 0} correspondencias válidas`, 0.22 + 0.2 * (c + 1) / cand.length);
+      if (v && j === i + 1 && v.medAngle * 180 / Math.PI < 0.7) log(`⚠️ Entre las fotos ${i + 1} y ${j + 1} casi no hay desplazamiento (paralaje ${(v.medAngle * 180 / Math.PI).toFixed(2)}°): ¿giraste sin moverte?`);
+      log(`Emparejando ${i + 1}↔${j + 1}: ${v ? v.matches.length : 0} correspondencias válidas${v ? `, paralaje ${(v.medAngle * 180 / Math.PI).toFixed(1)}°` : ''}`, 0.22 + 0.2 * (c + 1) / cand.length);
       if (c % 2 === 0) await tick();
     }
     // 3) SfM
     const colorsAt = (im, u, v) => { const r = thumbs[im], x = Math.min(r.w - 1, Math.round(u * r.w / W)), y = Math.min(r.h - 1, Math.round(v * r.h / H)), k = (y * r.w + x) * 4; return [r.rgba[k], r.rgba[k+1], r.rgba[k+2]]; };
     const rec = await SfM.reconstruct(cv, feats, pairs, K, colorsAt, (m) => log(m), { onStep: tick, progress: (f) => log(null, 0.42 + 0.18 * f) });
     const nReg = rec.cams.filter(Boolean).length;
+    // comprobación de geometría degenerada (nube en línea / plano por falta de desplazamiento)
+    {
+      const C = rec.cams.filter(Boolean).map(c => Geo.center(c.R, c.t));
+      let span = 0; for (const a of C) for (const b of C) span = Math.max(span, LA.norm(LA.sub(a, b)));
+      const zs = []; for (const p of rec.points.values()) { const c = rec.cams[rec.tracks[p.track].find(([im]) => rec.cams[im])[0]]; zs.push(Geo.toCam(c.R, c.t, p.X)[2]); }
+      zs.sort((a, b) => a - b); const md = zs[zs.length >> 1] || 1;
+      log(`Recorrido de cámaras / profundidad mediana: ${(span / md).toFixed(2)}`);
+      if (span / md < 0.03) throw new Error('Las fotos están tomadas casi desde el mismo punto (te has desplazado menos del 3 % de la distancia a la escena). Así no se puede medir profundidad: camina 1–2 pasos entre fotos.');
+    }
     const unused = []; rec.cams.forEach((c, i) => { if (!c) unused.push(i + 1); });
     log(`Cámaras registradas: ${nReg}/${N}, puntos dispersos: ${rec.points.size}` + (unused.length ? `. Fotos sin usar (no conectan con el resto): ${unused.join(', ')}` : ''), 0.6);
     // 4) Denso

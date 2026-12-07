@@ -115,11 +115,22 @@ $('#file-import').onchange = async (e) => {
 };
 
 // ---------- captura con solape en vivo ----------
-const motion = { g: null };
+const motion = { g: null, q: null, qShot: null };
 function onMotion(e) { const a = e.accelerationIncludingGravity; if (a && a.x != null) motion.g = [a.x, a.y, a.z]; }
+// orientación del móvil (cuaternión a partir de alpha/beta/gamma, convención ZXY del W3C)
+function onOrient(e) {
+  if (e.alpha == null) return;
+  const d = Math.PI / 360, x = e.beta * d, y = e.gamma * d, z = e.alpha * d;
+  const cx = Math.cos(x), sx = Math.sin(x), cy = Math.cos(y), sy = Math.sin(y), cz = Math.cos(z), sz = Math.sin(z);
+  motion.q = [cx*cy*cz - sx*sy*sz, sx*cy*cz - cx*sy*sz, cx*sy*cz + sx*cy*sz, cx*cy*sz + sx*sy*cz];
+}
+const rotSinceShot = () => { const a = motion.q, b = motion.qShot; if (!a || !b) return null;
+  const d = Math.abs(a[0]*b[0] + a[1]*b[1] + a[2]*b[2] + a[3]*b[3]); return 2 * Math.acos(Math.min(1, d)) * 180 / Math.PI; };
 async function enableMotion() {
   try { if (typeof DeviceMotionEvent !== 'undefined' && DeviceMotionEvent.requestPermission) await DeviceMotionEvent.requestPermission(); } catch (e) { /* denegado */ }
+  try { if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) await DeviceOrientationEvent.requestPermission(); } catch (e) { /* denegado */ }
   window.addEventListener('devicemotion', onMotion);
+  window.addEventListener('deviceorientation', onOrient);
 }
 // gravedad ("arriba") en coordenadas de cámara (x der., y abajo, z hacia delante)
 function gravityCam() {
@@ -142,6 +153,7 @@ $('#btn-capture').onclick = async () => {
   const last = state.photos[state.photos.length - 1];
   if (last) { await setLiveRef(last.blob); $('#ghost').src = URL.createObjectURL(last.thumb); $('#last-thumb').src = $('#ghost').src; }
   else { await ask({ type: 'live-ref', gray: null }); $('#ghost').removeAttribute('src'); $('#last-thumb').removeAttribute('src'); state.live = null; showOverlap(null); }
+  motion.qShot = motion.q ? motion.q.slice() : null;
   layoutOverlay(); state.liveTimer = setInterval(liveTick, 300);
 };
 function stopCamera() {
@@ -183,6 +195,9 @@ function judge(r) {
   const o = r.overlap, sh = r.shift;
   if (r.inliers < 15 || o < 0.3) return { cls: 'bad', txt: `Solape ${(o * 100).toFixed(0)} %: muy poco, vuelve hacia la foto anterior`, color: 'var(--bad)' };
   if (o < 0.6) return { cls: 'warn', txt: `Solape ${(o * 100).toFixed(0)} %: justo, acércate un poco a la posición anterior`, color: 'var(--warn)' };
+  // ¿el cambio de imagen se debe a que has girado el móvil en lugar de desplazarte?
+  const rot = rotSinceShot(), shDeg = sh * 65;
+  if (rot != null && shDeg > 3 && rot > 0.75 * shDeg) return { cls: 'warn', txt: `Has girado ${rot.toFixed(0)}° sin apenas desplazarte: camina 1–2 pasos de lado en vez de girar`, color: 'var(--warn)' };
   if (o > 0.88 || sh < 0.04) return { cls: 'warn', txt: `Solape ${(o * 100).toFixed(0)} %: desplázate más (de lado), casi no hay cambio`, color: 'var(--warn)' };
   return { cls: 'ok', txt: `Solape ${(o * 100).toFixed(0)} %: ¡bien! dispara`, color: 'var(--ok)' };
 }
@@ -209,6 +224,7 @@ $('#shutter').onclick = async () => {
   const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.93));
   const r = state.live && state.photos.length ? state.live : null;
   const meta = { source: 'camera', gravity: gravityCam(), overlap: r ? r.overlap : null, inliers: r ? r.inliers : null, shift: r ? r.shift : null, f35: null };
+  meta.rotPrev = rotSinceShot(); motion.qShot = motion.q ? motion.q.slice() : null;
   const rec = await addPhoto(blob, meta);
   $('#cap-count').textContent = state.photos.length;
   const url = URL.createObjectURL(rec.thumb); $('#ghost').src = url; $('#last-thumb').src = url;

@@ -76,3 +76,14 @@ vendor/                         OpenCV.js 5.0 y three.js r170
 - La precisión depende de la captura. Con fotos de 1280 px, la nube densa se calcula a 640 px en calidad normal y a 960 px en calidad alta.
 - El cierre de bucle solo empareja el principio con el final del recorrido. Si pasas varias veces por el mismo sitio en momentos distintos, la deriva acumulada no se corrige del todo.
 - Las fotos se toman del vídeo de la cámara (hasta 1920×1440), no del sensor completo. Así todas las fotos tienen la misma geometría, y la focal se autocalibra.
+
+## Si la nube sale como una línea o un abanico
+
+Casi siempre significa que las fotos se hicieron **girando el móvil desde el mismo sitio**. Sin desplazamiento no hay paralaje y no se puede medir profundidad. La app ahora lo detecta:
+
+- **En la captura:** compara el giro del móvil (giroscopio) con el cambio de imagen. Si has girado en vez de desplazarte, te avisa en ámbar.
+- **Al procesar:**
+  - El registro muestra el paralaje de cada par de fotos. Las fotos sin desplazamiento aparecen marcadas con ⚠️.
+  - Si todo el recorrido es demasiado corto respecto a la distancia a la escena, el proceso se detiene y explica el motivo.
+
+**Cómo hacerlo bien:** camina 1 o 2 pasos entre foto y foto, de lado o alrededor del objeto, apuntando siempre a lo que quieres levantar. Por ejemplo, para un árbol a 5 m, separa cada foto entre 0,5 y 1 m de la anterior.

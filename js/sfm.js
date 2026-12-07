@@ -38,7 +38,7 @@
   const norm = (K, u, v) => [(u - K.cx) / K.f, (v - K.cy) / K.f];
 
   // Verificación geométrica de un par
-  SfM.verifyPair = (f1, f2, matches, K, thrPx = 2.5) => {
+  SfM.verifyPair = (f1, f2, matches, K, thrPx = 2.5, cv = null) => {
     if (matches.length < 30) return null;
     const p1 = matches.map(([i]) => norm(K, f1.kps[2*i], f1.kps[2*i+1]));
     const p2 = matches.map(([, j]) => norm(K, f2.kps[2*j], f2.kps[2*j+1]));
@@ -46,14 +46,24 @@
     if (!res || res.count < 25) return null;
     const pose = Geo.recoverPose(res.E, p1, p2, res.inliers);
     const inl = matches.filter((_, k) => res.inliers[k]);
-    // paralaje mediana
-    const I = LA.eye3(), z = [0,0,0], C2 = Geo.center(pose.R, pose.t), angles = [];
+    // paralaje real: ángulo entre rayos tras compensar la rotación (no depende de t; ≈0 si solo se ha girado)
+    const angles = [];
     for (let k = 0; k < matches.length; k++) if (res.inliers[k]) {
-      const X = Geo.triangulate([{ R: I, t: z, x: p1[k] }, { R: pose.R, t: pose.t, x: p2[k] }]);
-      if (X && X[2] > 0) angles.push(Geo.triAngle(z, C2, X));
+      const r1 = LA.normalize(LA.mv3(pose.R, [p1[k][0], p1[k][1], 1])), r2 = LA.normalize([p2[k][0], p2[k][1], 1]);
+      angles.push(Math.acos(Math.min(1, LA.dot(r1, r2))));
     }
     angles.sort((a, b) => a - b);
-    return { matches: inl, R: pose.R, t: pose.t, good: pose.good, medAngle: angles.length ? angles[angles.length >> 1] : 0 };
+    // ¿lo explica igual de bien una homografía? (giro puro o escena plana)
+    let hRatio = 0;
+    if (cv) {
+      const a = [], b = [];
+      for (const [i, j] of inl) { a.push(f1.kps[2*i], f1.kps[2*i+1]); b.push(f2.kps[2*j], f2.kps[2*j+1]); }
+      const ma = cv.matFromArray(inl.length, 1, cv.CV_32FC2, a), mb = cv.matFromArray(inl.length, 1, cv.CV_32FC2, b), mask = new cv.Mat();
+      const H = cv.findHomography(ma, mb, cv.RANSAC, thrPx, mask);
+      if (!H.empty()) { let c = 0; for (let k = 0; k < inl.length; k++) if (mask.data[k]) c++; hRatio = c / inl.length; }
+      ma.delete(); mb.delete(); mask.delete(); H.delete();
+    }
+    return { matches: inl, R: pose.R, t: pose.t, good: pose.good, medAngle: angles.length ? angles[angles.length >> 1] : 0, hRatio };
   };
 
   // ---------- Pistas (union-find) ----------
@@ -203,11 +213,11 @@
     let init = null, bestScore = -1;
     for (const p of pairs) {
       const ang = p.medAngle * 180 / Math.PI;
-      if (ang < 1.0) continue;
-      const score = p.matches.length * Math.min(1, ang / 4);
+      if (ang < 1.5 || p.hRatio > 0.95) continue; // sin paralaje suficiente (giro)
+      const score = p.matches.length * Math.min(1, ang / 4) * (p.hRatio > 0.8 ? 0.5 : 1);
       if (score > bestScore) { bestScore = score; init = p; }
     }
-    if (!init) throw new Error('No hay ningún par de fotos con desplazamiento suficiente. Muévete lateralmente entre fotos.');
+    if (!init) throw new Error('No hay ningún par de fotos con desplazamiento suficiente: parece que las fotos se hicieron girando el móvil desde el mismo sitio. Hay que caminar 1–2 pasos entre foto y foto (de lado o alrededor del objeto), sin girar sobre uno mismo.');
     log(`Par inicial: fotos ${init.i + 1} y ${init.j + 1} (${init.matches.length} correspondencias, paralaje ${(init.medAngle*180/Math.PI).toFixed(1)}°)`);
     const cams = new Array(N).fill(null), order = [];
     cams[init.i] = { R: LA.eye3(), t: [0, 0, 0] };
