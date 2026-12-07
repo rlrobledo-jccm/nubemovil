@@ -90,7 +90,7 @@ Casi siempre significa que las fotos se hicieron **girando el móvil desde el mi
 
 ## Escanear un objeto dando la vuelta
 
-- Mantén la misma distancia y avanza unos **10° por foto**, unas 36 fotos por vuelta completa. A 2–3 m del objeto son unos 40 cm entre foto y foto.
+- Deja el objeto en el centro de la imagen, mantén la misma distancia y avanza unos **10° por foto** (unas 36 por vuelta). A 3 m del tronco son unos 50 cm: **menos de un paso**. Si das pasos grandes, el objeto cambia demasiado, solo coincide el fondo y la app te pedirá que retrocedas.
 - La barra de la cámara mide la **zona común** con la foto anterior y el **ángulo de paralaje** (cuánto ha cambiado el punto de vista). En verde, dispara. En ámbar con «demasiado», retrocede un poco.
 - Marca «recorrido cerrado» al procesar para unir la última foto con la primera.
 - En la prueba sintética (36 fotos alrededor de un tronco a 2,5 m), se situaron 36/36 cámaras con un error de ±1 cm. Con pasos de 15° la conexión ya falla en algunas zonas.

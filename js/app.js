@@ -197,6 +197,8 @@ function judge(r) {
   if (o < 20) return { cls: 'bad', txt: `Zona común ${o} %: muy poca, retrocede un poco`, color: 'var(--bad)' };
   const rot = rotSinceShot();
   if (par < 0.7) {
+    // poca zona común + sin paralaje: el objeto cercano ya no coincide (paso demasiado grande), solo coincide el fondo lejano
+    if (r.overlap < 0.5 || r.inliers < 60) return { cls: 'bad', txt: `Paso demasiado grande: el objeto ya no coincide (zona común ${o} %). Retrocede hasta la mitad del paso`, color: 'var(--bad)' };
     if (rot != null && rot > 4) return { cls: 'warn', txt: `Has girado ${rot.toFixed(0)}° sin desplazarte: camina 1–2 pasos (de lado o alrededor)`, color: 'var(--warn)' };
     return { cls: 'warn', txt: `Zona común ${o} %, ángulo ${par.toFixed(1)}°: desplázate un poco más`, color: 'var(--warn)' };
   }

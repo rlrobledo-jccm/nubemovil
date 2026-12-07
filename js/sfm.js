@@ -81,7 +81,7 @@
   };
 
   // Paralaje robusto: residuo angular mediano tras ajustar la mejor rotación pura (Kabsch) a los rayos.
-  // Se usa el percentil 75 (zonas cercanas). Un giro sin desplazamiento da ≈0°.
+  // Se usa el percentil 90 (zonas cercanas). Un giro sin desplazamiento da ≈0°.
   SfM.rotationParallax = (p1, p2) => {
     const b1 = p1.map(p => LA.normalize([p[0], p[1], 1])), b2 = p2.map(p => LA.normalize([p[0], p[1], 1]));
     let use = b1.map((_, i) => i), R = LA.eye3(), med = 0;
@@ -92,7 +92,7 @@
       if (LA.det3(Rt) < 0) { const U2 = Float64Array.from(U); U2[2] *= -1; U2[5] *= -1; U2[8] *= -1; Rt = LA.mul3(U2, LA.t3(V)); }
       R = Rt;
       const res = b1.map((v, i) => Math.acos(Math.min(1, LA.dot(LA.mv3(R, v), b2[i]))));
-      const srt = res.slice().sort((a, b) => a - b); med = srt[Math.floor(srt.length * 0.75)];
+      const srt = res.slice().sort((a, b) => a - b); med = srt[Math.floor(srt.length * (SfM.parQ || 0.9))];
       const cut = srt[Math.floor(srt.length * 0.7)];
       use = res.map((r, i) => [r, i]).filter(([r]) => r <= cut).map(([, i]) => i);
       if (use.length < 5) break;
