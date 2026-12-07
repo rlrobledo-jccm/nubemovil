@@ -98,13 +98,13 @@ Casi siempre significa que las fotos se hicieron **girando el móvil desde el mi
 ## Luz y contraste
 
 - La app aplica **realce de contraste local (CLAHE)** antes de buscar puntos y de calcular la profundidad, para recuperar textura en zonas muy iluminadas y en sombras. En una prueba con media imagen casi quemada se pasó de 11 a 17 fotos enlazadas, y de 1.300 a 4.600 puntos.
-- Mientras capturas, aparece un aviso rojo si más del 6 % de la imagen está **quemada** (blanco puro). En Android (Chrome) aparece también un control **☀ de exposición**: bájalo hasta que desaparezca el aviso. La app lo recuerda para todo el levantamiento.
+- **Exposición automática** (Android/Chrome): si hay zonas quemadas, la app baja sola la compensación de exposición (hasta −2 EV). Si la imagen queda oscura y sin quemados, la vuelve a subir. El botón «☀ auto» pasa a manual si prefieres fijarla tú. Sin control de exposición (iPhone), se muestra el aviso «zonas quemadas».
 - En iPhone, la web no puede controlar la exposición. Otra opción es hacer las fotos con la cámara nativa del móvil (con HDR) y usar «Importar fotos», aunque así se pierde la guía de solape en vivo.
 - Lo ideal es un cielo cubierto o tener el sol a la espalda, evitando el contraluz. Lo que sale blanco puro no tiene textura y no se puede reconstruir.
 
 ## Disparo automático
 
-Pulsa **A** en la pantalla de cámara. Haz tú la primera foto y después **camina y detente**: cuando la app nota que estás quieto (giroscopio y acelerómetro, unos 0,6 s) y la zona común y el ángulo con la foto anterior son válidos, dispara sola y vibra.
+Pulsa **A** en la pantalla de cámara. Haz tú la primera foto y después **camina y detente**. La app detecta que estás parado comparando los fotogramas del vídeo, con tolerancia al temblor de la mano, y comprueba con el giroscopio que no estás girando. Cuando llevas unos 0,35 s parado, la imagen está nítida y la zona común y el paso con la foto anterior son válidos, dispara sola. Debajo se ve qué falta: «solape ✓/✗ · paso ✓/✗ · quieto ✓/✗».
 
 - **Paso corto / normal / largo:** fija el ángulo objetivo entre fotos (más o menos 2°, 3° y 4,5° de paralaje medido), para que la separación sea constante.
 - Si te pasas del paso o la zona común baja del 62 % sin que te hayas parado, el móvil vibra tres veces y muestra «¡para un momento!».

@@ -164,22 +164,70 @@ $('#btn-capture').onclick = async () => {
   else { await ask({ type: 'live-ref', gray: null }); $('#ghost').removeAttribute('src'); $('#last-thumb').removeAttribute('src'); state.live = null; showOverlap(null); }
   motion.qShot = motion.q ? motion.q.slice() : null;
   renderAuto();
-  layoutOverlay(); state.liveTimer = setInterval(liveTick, 300);
+  layoutOverlay(); state.liveTimer = setInterval(liveTick, 300); state.statsTimer = setInterval(frameStats, 150);
 };
 // Compensación de exposición (Chrome Android; en iOS no está disponible desde la web)
+// Exposición automática: si hay zonas quemadas baja la compensación; si la imagen queda oscura y sin quemados, la sube.
+// El control ☀ manual queda oculto salvo que se toque "☀ manual".
+const expo = { tr: null, ec: null, val: 0, auto: true, lastAdj: 0 };
+async function setExpo(v) {
+  if (!expo.tr || !expo.ec) return;
+  v = Math.min(expo.ec.max, Math.max(Math.max(expo.ec.min, -2), Math.round(v / (expo.ec.step || 0.1)) * (expo.ec.step || 0.1)));
+  if (Math.abs(v - expo.val) < 1e-3) return;
+  expo.val = v; $('#expo').value = v; $('#expo-val').textContent = (v > 0 ? '+' : '') + v.toFixed(1) + ' EV';
+  try { await expo.tr.applyConstraints({ advanced: [{ exposureCompensation: v }] }); } catch (e) { /* */ }
+  state.project.expo = v; DB.put('projects', state.project);
+}
 function setupExposure() {
-  const box = $('#expo-box'), inp = $('#expo'); box.hidden = true;
+  const box = $('#expo-box'), inp = $('#expo'); box.hidden = true; expo.tr = null; expo.ec = null;
   try {
     const tr = state.stream.getVideoTracks()[0], cap = tr.getCapabilities ? tr.getCapabilities() : {};
+    const adv = {}; if (cap.exposureMode && cap.exposureMode.includes('continuous')) adv.exposureMode = 'continuous';
+    if (cap.whiteBalanceMode && cap.whiteBalanceMode.includes('continuous')) adv.whiteBalanceMode = 'continuous';
+    if (Object.keys(adv).length) tr.applyConstraints({ advanced: [adv] }).catch(() => {});
     if (!cap.exposureCompensation) return;
-    const ec = cap.exposureCompensation; inp.min = ec.min; inp.max = ec.max; inp.step = ec.step || 0.1;
-    const saved = state.project.expo != null ? state.project.expo : 0;
-    inp.value = Math.min(ec.max, Math.max(ec.min, saved)); box.hidden = false;
-    const apply = async () => { const v = parseFloat(inp.value); $('#expo-val').textContent = (v > 0 ? '+' : '') + v.toFixed(1) + ' EV';
-      try { await tr.applyConstraints({ advanced: [{ exposureCompensation: v }] }); } catch (e) { /* */ }
-      state.project.expo = v; DB.put('projects', state.project); };
-    inp.oninput = apply; apply();
+    expo.tr = tr; expo.ec = cap.exposureCompensation; expo.auto = state.project.expoManual ? false : true;
+    inp.min = expo.ec.min; inp.max = expo.ec.max; inp.step = expo.ec.step || 0.1;
+    expo.val = NaN; setExpo(state.project.expo != null ? state.project.expo : 0);
+    inp.oninput = () => setExpo(parseFloat(inp.value));
+    $('#expo-mode').hidden = false; renderExpoMode();
   } catch (e) { /* sin control de exposición */ }
+}
+function renderExpoMode() { $('#expo-mode').textContent = expo.auto ? '☀ auto' : '☀ manual'; $('#expo-box').hidden = expo.auto || !expo.ec; }
+$('#expo-mode').onclick = () => { expo.auto = !expo.auto; state.project.expoManual = !expo.auto; DB.put('projects', state.project); renderExpoMode(); };
+function autoExposure(st) {
+  if (!expo.auto || !expo.ec || Date.now() - expo.lastAdj < 700) return;
+  let d = 0;
+  if (st.clip > 0.03) d = st.clip > 0.12 ? -0.67 : -0.33;
+  else if (st.clip < 0.005 && st.mean < 95 && expo.val < 0) d = +0.33;
+  if (d) { expo.lastAdj = Date.now(); setExpo(expo.val + d); }
+}
+
+// Estadísticas rápidas de la imagen (cada 150 ms): quemados, brillo, nitidez y movimiento entre fotogramas
+const still = { prev: null, diffs: [], since: 0, sharp: [], last: null };
+function frameStats() {
+  const v = $('#video'); if (!state.stream || !v.videoWidth) return;
+  const g = grabGray(v, v.videoWidth, v.videoHeight, 160), n = g.gray.length, w = g.w, h = g.h;
+  let clip = 0, sum = 0; for (let i = 0; i < n; i++) { const x = g.gray[i]; sum += x; if (x >= 250) clip++; }
+  let lap = 0, cnt = 0;
+  for (let y = 1; y < h - 1; y += 2) for (let x = 1; x < w - 1; x += 2) { const i = y * w + x; const l = 4 * g.gray[i] - g.gray[i-1] - g.gray[i+1] - g.gray[i-w] - g.gray[i+w]; lap += l * l; cnt++; }
+  const sharp = lap / cnt;
+  let diff = null; if (still.prev && still.prev.length === n) { let d = 0; for (let i = 0; i < n; i += 2) d += Math.abs(g.gray[i] - still.prev[i]); diff = d / (n / 2); }
+  still.prev = g.gray;
+  const now = Date.now();
+  if (diff != null) { still.diffs.push([now, diff]); while (still.diffs.length && now - still.diffs[0][0] > 15000) still.diffs.shift(); }
+  still.sharp.push([now, sharp]); while (still.sharp.length && now - still.sharp[0][0] > 4000) still.sharp.shift();
+  // quieto (adaptativo): diferencia entre fotogramas baja respecto al mínimo reciente (tolera el temblor de la mano)
+  const minD = Math.min(...still.diffs.map(d => d[1]));
+  const imgStill = diff != null && diff < Math.min(12, Math.max(3.5, 1.8 * minD));
+  const gyroOk = motion.rate == null || now - (motion.rateT || 0) > 1000 || motion.rate < 40;
+  if (!(imgStill && gyroOk)) still.since = now;
+  const maxSharp = Math.max(...still.sharp.map(x => x[1]));
+  const st = { clip: clip / n, mean: sum / n, sharp, sharpOk: sharp >= 0.55 * maxSharp, stillMs: now - still.since, diff };
+  still.last = st;
+  $('#clip-warn').hidden = st.clip < 0.06 || expo.auto && !!expo.ec;
+  autoExposure(st);
+  if (state.live) autoCheck(state.live);
 }
 function startGPS() {
   state.gps = null; $('#gps-badge').textContent = '';
@@ -191,7 +239,7 @@ function startGPS() {
 }
 function stopCamera() {
   if (state.gpsWatch != null) { navigator.geolocation.clearWatch(state.gpsWatch); state.gpsWatch = null; }
-  clearInterval(state.liveTimer); state.liveTimer = null;
+  clearInterval(state.liveTimer); state.liveTimer = null; clearInterval(state.statsTimer); state.statsTimer = null; still.prev = null; still.diffs = []; still.sharp = [];
   if (state.stream) { state.stream.getTracks().forEach(t => t.stop()); state.stream = null; }
 }
 $('#cap-close').onclick = () => go('project');
@@ -208,7 +256,7 @@ function layoutOverlay() {
 const LIVE = 480;
 function grabGray(src, sw, sh, max = LIVE) {
   const s = Math.min(1, max / Math.max(sw, sh)), w = Math.round(sw * s), h = Math.round(sh * s);
-  const c = grabGray.c || (grabGray.c = document.createElement('canvas')); c.width = w; c.height = h;
+  const key = 'c' + max; const c = grabGray[key] || (grabGray[key] = document.createElement('canvas')); if (c.width !== w) c.width = w; if (c.height !== h) c.height = h;
   const ctx = c.getContext('2d', { willReadFrequently: true }); ctx.drawImage(src, 0, 0, w, h);
   const d = ctx.getImageData(0, 0, w, h).data, g = new Uint8Array(w * h);
   for (let i = 0; i < w * h; i++) g[i] = (d[4*i] * 77 + d[4*i+1] * 150 + d[4*i+2] * 29) >> 8;
@@ -220,12 +268,10 @@ async function setLiveRef(blob) {
 }
 async function liveTick() {
   const v = $('#video'); if (state.liveBusy || !v.videoWidth || !workerReady) return;
-  if (!state.photos.length) { const g = grabGray(v, v.videoWidth, v.videoHeight); let clip = 0; for (let i = 0; i < g.gray.length; i += 3) if (g.gray[i] >= 250) clip++; $('#clip-warn').hidden = clip * 3 / g.gray.length < 0.06; return; }
+  if (!state.photos.length) return;
   state.liveBusy = true;
   try { const g = grabGray(v, v.videoWidth, v.videoHeight);
-    let clip = 0; for (let i = 0; i < g.gray.length; i += 3) if (g.gray[i] >= 250) clip++;
-    $('#clip-warn').hidden = clip * 3 / g.gray.length < 0.06;
-    const r = await ask({ type: 'live', ...g }, [g.gray.buffer]); if (state.stream) { state.live = r; showOverlap(r); autoCheck(r); } }
+    const r = await ask({ type: 'live', ...g }, [g.gray.buffer]); if (state.stream) { state.live = r; showOverlap(r); } }
   finally { state.liveBusy = false; }
 }
 // ---------- disparo automático ----------
@@ -241,26 +287,18 @@ function renderAuto() {
 $('#auto-toggle').onclick = () => { auto.on = !auto.on; renderAuto();
   toast(auto.on ? (state.photos.length ? 'Automático: camina y detente; disparará al quedarte quieto' : 'Automático: haz tú la primera foto; luego camina y detente') : 'Disparo manual', 3500); };
 document.querySelectorAll('#auto-box [data-step]').forEach(b => b.onclick = () => { state.project.autoStep = b.dataset.step; DB.put('projects', state.project); renderAuto(); });
-const hasSensors = () => motion.rateT && Date.now() - motion.rateT < 1000;
-const stillFor = () => hasSensors() ? Date.now() - (motion.lastMove || motion.firstT || 0) : null;
 async function autoCheck(r) {
   if (!auto.on || auto.shooting || !state.photos.length || !r) { $('#auto-state').textContent = ''; return; }
-  const T = AUTO_T[autoStep()], par = r.parallax || 0, j = judge(r);
+  const T = AUTO_T[autoStep()], par = r.parallax || 0, j = judge(r), st = still.last || { stillMs: 0, sharpOk: true };
   const valid = j.cls === 'ok' || (j.cls === 'warn' && /dispara ya/.test(j.txt));
-  const reached = par >= T || r.overlap <= 0.62;
-  const still = stillFor();
-  if (!valid) { $('#auto-state').textContent = `ángulo ${par.toFixed(1)}°`; return; }
-  if (Date.now() - auto.last < 1200) return;
-  if (still == null) { // sin sensores (p. ej. permiso denegado en iPhone): dispara al alcanzar el paso
-    $('#auto-state').textContent = `ángulo ${par.toFixed(1)}° / ${T}°`;
-    if (!reached) return;
-  } else {
-    if (still < 600) {
-      $('#auto-state').textContent = reached ? '¡para un momento!' : `ángulo ${par.toFixed(1)}° / ${T}° · detente para disparar`;
-      if (reached && Date.now() - auto.warned > 2500) { auto.warned = Date.now(); if (navigator.vibrate) navigator.vibrate([60, 60, 60]); }
-      return;
-    }
-    if (par < Math.min(T, 1.2) && r.overlap > 0.62) { $('#auto-state').textContent = `quieto, pero falta desplazamiento (${par.toFixed(1)}°)`; return; }
+  const enough = par >= 0.6 * T || r.overlap <= 0.7;       // desplazamiento suficiente para el paso elegido
+  const quiet = st.stillMs >= 350 && st.sharpOk;              // parado ~0,35 s y sin desenfoque
+  const mark = (ok) => ok ? '✓' : '✗';
+  $('#auto-state').textContent = `solape ${mark(valid)} · paso ${mark(enough)} ${par.toFixed(1)}/${T}° · quieto ${mark(quiet)}`;
+  if (!valid || !enough || Date.now() - auto.last < 1000) return;
+  if (!quiet) {
+    if ((par >= 1.3 * T || r.overlap <= 0.55) && Date.now() - auto.warned > 2500) { auto.warned = Date.now(); if (navigator.vibrate) navigator.vibrate([60, 60, 60]); }
+    return;
   }
   auto.shooting = true;
   try { await $('#shutter').onclick(); auto.last = Date.now(); } finally { auto.shooting = false; }
