@@ -134,3 +134,59 @@ Detalles técnicos: la verificación de pares usa el solver mínimo de 5 puntos 
 ## Calibrar la cámara (una sola vez)
 
 Las fotos de la cámara de la app no llevan EXIF, así que sin calibrar se supone una focal de 26 mm eq. En la pantalla de inicio, «📐 Calibrar cámara» abre la cámara nativa del móvil: haz una foto sin zoom y la app lee su focal equivalente 35 mm y la guarda en el móvil. Se usa como valor inicial en todos los levantamientos (el ajuste de haces la afina después). Si escribes una focal en las opciones de un levantamiento, esa manda.
+
+## Parcela circular: alcance y guía de tomas
+
+### Hasta qué distancia salen puntos
+
+El límite lo pone la nube densa, que se calcula a 640 px (calidad normal) o 960 px (alta). Con la focal típica de un móvil (26 mm eq.) eso es una focal de unos 480 px o 720 px. Un tronco sale bien mientras ocupa al menos unos 8 píxeles de ancho en esa imagen:
+
+| Diámetro del tronco | Normal (640 px) | Alta (960 px) |
+|---|---|---|
+| 10 cm | 6 m | 9 m |
+| 15 cm | 9 m | 13 m |
+| 20 cm | 12 m | 18 m |
+| 30 cm | 18 m | 27 m |
+
+La distancia que cuenta es la de **la cámara más cercana que ve el tronco**, no la de todas. El error en profundidad crece con el cuadrado de la distancia (σZ ≈ Z²·σd / (f·B)), así que pasado ese límite el tronco aparece con pocos puntos y deformado. La app pone en la vista densa cada foto con una vecina separada en torno al 10 % de la distancia mediana a la escena.
+
+Prueba sintética (`pruebas/render_plot.py`): 96 fotos en un anillo de 9 m mirando al centro (0,6 m entre fotos) y 45 troncos de 16 a 40 cm, en calidad normal:
+
+- 96/96 cámaras situadas, con 3,5 cm de error.
+- Troncos dentro del anillo, vistos a 2–9 m: entre 3.000 y 90.000 puntos cada uno, con 2 a 4 cm de error en la superficie.
+- Troncos pegados a las cámaras (menos de 2 m): unos cientos de puntos y 7–9 cm de error.
+- Troncos fuera del anillo, vistos solo desde el otro lado (19–23 m): 10–70 puntos y 8–20 cm de error. En la práctica, se pierden.
+- Con 48 fotos (1,2 m entre fotos) la secuencia no enlazaba bien y la reconstrucción salió deformada. Entre troncos, el paso tiene que ser corto.
+
+En campo real (corteza menos texturada, viento, oclusiones y luz) hay que contar con algo menos que en la prueba.
+
+### Modo parcela circular
+
+En el levantamiento pulsa **🎯 Parcela circular** y escribe el radio de la parcela, el diámetro mínimo de tronco que te interesa y la calidad con la que vas a procesar. La app calcula:
+
+- **Vueltas concéntricas, todas mirando al centro.** La primera va a R + 2 m, por fuera del borde, porque los troncos a menos de 2 m de la cámara salen mal. Si el centro queda más lejos que la profundidad útil, se añaden vueltas interiores.
+- **Fotos por vuelta y paso.** Como máximo hay 0,6 m y 8° entre fotos, con un mínimo de 45 fotos por vuelta.
+
+Ejemplos en calidad normal: con una parcela de 8 m y troncos de 20 cm sale una vuelta a 10 m con 105 fotos. Con 10 m y troncos de 15 cm salen dos vueltas, a 12 m (126 fotos) y a 5,5 m (58 fotos).
+
+**En la cámara:**
+
+- Aparece una línea vertical discontinua: mantén el **jalón del centro** sobre ella en todas las fotos.
+- Un mapa muestra la parcela, las vueltas, las fotos hechas y dónde estás.
+- Debajo del mapa se indica cuánto te falta para la siguiente foto.
+
+**Cómo funciona la guía.** Si miras siempre al centro, lo que gira el móvil entre dos fotos es justo el ángulo que has avanzado sobre el círculo. El giroscopio lo mide con precisión de 1° o menos, y el paso es radio × ángulo. Por eso la guía **no usa el GPS**: con un error de 3 a 5 m es más grande que el paso entre fotos. Tampoco usa la brújula, que se desvía cerca de metales.
+
+**Qué es fiable y qué no:**
+
+- **El avance entre fotos y el cierre de la vuelta son fiables.** El giro acumulado deriva poco, unos pocos grados por vuelta.
+- **La distancia al centro no la puede medir el móvil.** Lleva una cinta o una cuerda del radio de la vuelta atada al jalón central, o marca antes el círculo con unos jalones.
+
+**Durante la toma:**
+
+- Con el disparo automático (A) activado, la foto se hace sola cuando has avanzado el ángulo justo y estás quieto.
+- Si vas en sentido contrario o te pasas, el aviso se pone en rojo.
+- Al completar la vuelta, la app lo indica. Si hay más vueltas, pulsa «Pasar a la vuelta siguiente», camina hacia el centro haciendo una foto por paso corto y pulsa «Empezar vuelta N» al llegar al nuevo radio.
+- Al procesar, marca «recorrido cerrado».
+
+**Limitación:** el cierre de bucle solo empareja la última foto con la primera. Empieza todas las vueltas en el mismo rumbo (por ejemplo, desde el sur del centro), así la última foto de la vuelta interior mira en la misma dirección que la primera foto del levantamiento.
