@@ -133,5 +133,5 @@
     }
     return out;
   };
-  G.Geo.solve5 = solve5; G.Geo.V5 = 'v18';
+  G.Geo.solve5 = solve5; G.Geo.V5 = 'v19';
 })(typeof self !== 'undefined' ? self : globalThis);
