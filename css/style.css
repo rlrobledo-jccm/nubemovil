@@ -70,3 +70,5 @@ dialog { border:0; border-radius:16px; max-width:560px; width:92%; } dialog li {
 #plot-next { align-self:flex-start; padding:.35rem .7rem; background:var(--ok); color:#000; border-radius:8px; font-size:.82rem; }
 #pl-plan table { width:100%; border-collapse:collapse; } #pl-plan td, #pl-plan th { padding:2px 4px; text-align:left; border-bottom:1px solid #eee; }
 #plot-hud[hidden], #plot-hud [hidden], #plot-cross[hidden], #plot-status[hidden] { display:none !important; }
+#plot-dist { font-size:.82rem; } .d-ok { color:#8ef0b5; } .d-warn { color:#ffd479; } .d-bad { color:#ff9a9d; }
+#plot-cal { padding:.35rem .7rem; background:#ffffff22; color:#fff; border-radius:8px; font-size:.82rem; }

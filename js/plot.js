@@ -19,7 +19,7 @@
   // Plan de vueltas concéntricas mirando al centro.
   // Vuelta 1 fuera del borde (R + 2 m): los troncos a menos de 2 m de la cámara salen mal (pocos puntos). Si el centro queda más lejos que la profundidad útil,
   // se añaden vueltas interiores hasta que la más interior vea el centro a menos de esa distancia.
-  Plot.plan = ({ R, D = 0.2, quality = 'normal', f35 = 26, maxStep = 0.6, maxDeg = 8 }) => {
+  Plot.plan = ({ R, D = 0.2, quality = 'normal', f35 = 26, maxStep = 0.6, maxDeg = 8, tiers = 1, markerCm = null }) => {
     const denseDim = quality === 'high' ? 960 : 640;
     const u = Plot.usefulDepth({ D, denseDim, f35 });
     const Zu = Math.max(3, u.Z * 0.9);
@@ -30,8 +30,8 @@
       const n = Math.max(24, Math.ceil(360 / deg));
       return { r: +r.toFixed(1), n, deg: 360 / n, step: r * 2 * Math.PI / n };
     });
-    return { R, D, quality, f35, Zu: +Zu.toFixed(1), rings,
-      total: rings.reduce((s, g) => s + g.n + 2, 0) + Math.round(radii.slice(1).reduce((s, r, i) => s + (radii[i] - r), 0) / 0.6) };
+    return { R, D, quality, f35, tiers, markerCm, Zu: +Zu.toFixed(1), rings,
+      total: rings.reduce((s, g) => s + (g.n + 2) * tiers, 0) + Math.round(radii.slice(1).reduce((s, r, i) => s + (radii[i] - r), 0) / 0.6) };
   };
 
   // ----- rumbo del eje de la cámara a partir de la orientación del móvil -----
@@ -43,53 +43,69 @@
     return Math.atan2(vx, vy) / rad;
   };
 
+  // Elevación del eje de la cámara (°): 0 = horizontal, + hacia arriba
+  Plot.camElev = (b, g) => Math.asin(Math.max(-1, Math.min(1, -Math.cos(b * rad) * Math.cos(g * rad)))) / rad;
+  // Dos fotos por estación: horizontal (algo hacia abajo, con suelo) y otra inclinada hacia arriba (fuste alto y copa).
+  // La inclinada se hace medio paso más allá, no en el mismo sitio: dos fotos desde el mismo punto
+  // (solo giro) no tienen paralaje y desestabilizan la reconstrucción (visto en la parcela simulada).
+  const LEVEL = [-25, 8], UP = [22, 42];
+  const inR = (v, r) => v != null && v >= r[0] && v <= r[1];
+
   // ----- estado en vivo -----
   const S = Plot.state = { on: false, plan: null, ring: 0, phase: 'ring', yaw: null, lastRaw: null, shotYaw: null, startYaw: null,
-    sign: 0, shots: 0, transShots: 0, haveSensor: false };
+    sign: 0, shots: 0, transShots: 0, haveSensor: false, sub: 'level', elev: null };
   function onOrient(e) {
     if (e.alpha == null) return;
     const y = Plot.camYaw(e.alpha, e.beta, e.gamma); if (y == null) return;
     if (S.lastRaw == null) S.yaw = y; else { let d = y - S.lastRaw; if (d > 180) d -= 360; if (d < -180) d += 360; S.yaw += d; }
     S.lastRaw = y; S.haveSensor = true;
+    S.elev = Plot.camElev(e.beta, e.gamma);
   }
   let listening = false;
   Plot.listen = () => { if (!listening) { window.addEventListener('deviceorientation', onOrient); listening = true; } };
 
   Plot.start = (plan, saved) => {
     S.on = !!plan; S.plan = plan; if (!plan) return;
-    Object.assign(S, { ring: 0, phase: 'ring', shotYaw: null, startYaw: null, sign: 0, shots: 0, transShots: 0 }, saved || {});
+    Object.assign(S, { ring: 0, phase: 'ring', shotYaw: null, startYaw: null, sign: 0, shots: 0, transShots: 0, sub: 'level' }, saved || {});
     S.shotYaw = null; // el rumbo de sesiones anteriores no vale: se toma en la próxima foto
     Plot.listen();
   };
-  Plot.saveable = () => ({ ring: S.ring, phase: S.phase, shots: S.shots, transShots: S.transShots, sign: S.sign });
+  Plot.saveable = () => ({ ring: S.ring, phase: S.phase, shots: S.shots, transShots: S.transShots, sign: S.sign, sub: S.sub });
   const ringNow = () => S.plan.rings[Math.min(S.ring, S.plan.rings.length - 1)];
   const turned = () => (S.yaw != null && S.shotYaw != null) ? S.yaw - S.shotYaw : null;
   const total = () => (S.yaw != null && S.startYaw != null) ? Math.abs(S.yaw - S.startYaw) : null;
-  const closed = () => { const g = ringNow(), t = total(); return (t != null ? t / 360 : S.shots / g.n) >= 1 + 1.5 * g.deg / 360; };
+  const shotDeg = () => ringNow().deg / (S.plan.tiers === 2 ? 2 : 1); // giro entre dos fotos seguidas
+  const shotsPerRing = () => ringNow().n * (S.plan.tiers === 2 ? 2 : 1);
+  const closed = () => { const g = ringNow(), t = total(); return (t != null ? t / 360 : S.shots / shotsPerRing()) >= 1 + 1.5 * g.deg / 360; };
 
   // ¿Se ha avanzado lo suficiente para la siguiente foto? (para el disparo automático)
   Plot.stepReady = () => {
     if (!S.on || S.phase !== 'ring' || !S.shots) return null;
     const t = turned(); if (t == null) return null;
     if (closed()) return false;
-    return Math.abs(t) >= 0.85 * ringNow().deg && Math.abs(t) <= 1.4 * ringNow().deg && (!S.sign || Math.sign(t) === S.sign);
+    const d = S.plan.markerCm ? distNow() : null;
+    if (d && Math.abs(d.z - ringNow().r) > tolR(ringNow().r)) return false; // fuera del radio de la vuelta
+    if (S.plan.tiers === 2 && S.elev != null && !inR(S.elev, S.sub === 'up' ? UP : LEVEL)) return false;
+    const dd = shotDeg();
+    return Math.abs(t) >= 0.85 * dd && Math.abs(t) <= 1.4 * dd && (!S.sign || Math.sign(t) === S.sign);
   };
 
   Plot.onShot = () => {
     if (!S.on) return null;
-    const meta = { ring: S.ring, phase: S.phase, yaw: S.yaw };
+    const meta = { ring: S.ring, phase: S.phase, yaw: S.yaw, elev: S.elev, tier: S.phase === 'ring' ? S.sub : null };
     if (S.phase === 'ring') {
       const t = turned();
-      if (S.shots === 1 && t != null && Math.abs(t) > 1) S.sign = Math.sign(t);
+      if (S.shots === 1 && t != null && Math.abs(t) > 0.5) S.sign = Math.sign(t);
       if (S.shots === 0) S.startYaw = S.yaw;
       S.shots++;
+      if (S.plan.tiers === 2) S.sub = S.sub === 'up' ? 'level' : 'up';
     } else S.transShots++;
     S.shotYaw = S.yaw;
     return meta;
   };
   Plot.nextRing = () => {
     if (S.phase === 'ring' && S.ring < S.plan.rings.length - 1) { S.phase = 'trans'; S.transShots = 0; }
-    else if (S.phase === 'trans') { S.ring++; S.phase = 'ring'; S.shots = 0; S.startYaw = null; S.sign = 0; }
+    else if (S.phase === 'trans') { S.ring++; S.phase = 'ring'; S.shots = 0; S.startYaw = null; S.sign = 0; S.sub = 'level'; }
   };
 
   // Texto y estado de la guía
@@ -97,24 +113,56 @@
     if (!S.on) return null;
     const P = S.plan, g = ringNow(), nr = P.rings.length;
     const head = `Vuelta ${S.ring + 1}/${nr} · radio ${fmt(g.r)} m`;
-    const num = S.shots >= g.n ? `Foto ${S.shots + 1} (cerrando la vuelta, solapa con la primera)` : `Foto ${S.shots + 1}/${g.n}`;
+    const N = S.plan.tiers === 2 ? 2 * g.n : g.n, D = g.deg / (S.plan.tiers === 2 ? 2 : 1), st = g.step * D / g.deg;
+    const kind = S.plan.tiers === 2 ? (S.sub === 'up' ? ' (inclinada ↑30°)' : ' (horizontal)') : '';
+    const num = S.shots >= N ? `Foto ${S.shots + 1}${kind} (cerrando la vuelta, solapa con la primera)` : `Foto ${S.shots + 1}/${N}${kind}`;
     if (S.phase === 'trans') {
       const next = P.rings[S.ring + 1], need = Math.max(1, Math.round((g.r - next.r) / 0.6));
       return { head: `Paso a la vuelta ${S.ring + 2} (radio ${fmt(next.r)} m)`, cls: 'warn', btn: S.transShots >= need ? `Empezar vuelta ${S.ring + 2}` : null,
         txt: `Camina hacia el centro, mirándolo, con una foto cada paso corto (${S.transShots}/${need}). Al llegar a ${fmt(next.r)} m del centro pulsa «Empezar vuelta ${S.ring + 2}».`, progress: S.transShots / need };
     }
-    if (!S.shots) return { head, cls: 'ok', txt: `Colócate a ${fmt(g.r)} m del centro, mirándolo, con el jalón central en la línea vertical. Marca este punto de inicio y dispara.`, progress: 0 };
-    const tot = total(), done = tot != null ? tot / 360 : S.shots / g.n;
+    if (!S.shots) return { head, cls: 'ok', txt: `Colócate a ${fmt(g.r)} m del centro, mirándolo, con el jalón central en la línea vertical. Marca este punto de inicio y dispara${P.tiers === 2 ? ' con el móvil horizontal' : ''}.`, progress: 0 };
+    const tot = total(), done = tot != null ? tot / 360 : S.shots / N;
     if (closed()) return { head, cls: 'ok', done: true, btn: S.ring < nr - 1 ? 'Pasar a la vuelta siguiente' : null,
       txt: S.ring < nr - 1 ? 'Vuelta cerrada (ya ves lo mismo que en la primera foto). Pulsa «Pasar a la vuelta siguiente».' : 'Parcela completa. Al procesar marca «recorrido cerrado».', progress: 1 };
-    if (!S.haveSensor || S.shotYaw == null) return { head, cls: 'ok', txt: `${num}: avanza ${fmt(g.step)} m hacia tu derecha (sin sensor de giro: mide el paso a ojo) y vuelve a centrar el jalón.`, progress: S.shots / g.n };
+    if (!S.haveSensor || S.shotYaw == null) return { head, cls: 'ok', txt: `${num}: avanza ${fmt(st)} m hacia tu derecha (sin sensor de giro: mide el paso a ojo) y vuelve a centrar el jalón.`, progress: S.shots / N };
     const t = turned(), a = Math.abs(t), dist = g.r * a * rad;
-    if (S.sign && Math.sign(t) !== S.sign && a > 1.5) return { head, cls: 'bad', txt: `Vas en sentido contrario. Avanza hacia el otro lado (${fmt(g.step)} m por foto).`, progress: done };
-    if (a < 0.85 * g.deg) return { head, cls: 'warn', txt: `${num}: avanza ${fmt(Math.max(0, g.step - dist))} m más (llevas ${fmt(a)}° de ${fmt(g.deg)}°) y centra el jalón.`, progress: done };
-    if (a > 1.4 * g.deg) return { head, cls: 'bad', txt: `Te has pasado (${fmt(a)}°, ${fmt(dist)} m). Retrocede hasta ${fmt(g.step)} m de la foto anterior.`, progress: done };
+    if (S.sign && Math.sign(t) !== S.sign && a > 1.5) return { head, cls: 'bad', txt: `Vas en sentido contrario. Avanza hacia el otro lado (${fmt(st)} m por foto).`, progress: done };
+    if (a < 0.85 * D) return { head, cls: 'warn', txt: `${num}: avanza ${fmt(Math.max(0, st - dist))} m más (llevas ${fmt(a)}° de ${fmt(D)}°) y centra el jalón.`, progress: done };
+    if (a > 1.4 * D) return { head, cls: 'bad', txt: `Te has pasado (${fmt(a)}°, ${fmt(dist)} m). Retrocede hasta ${fmt(st)} m de la foto anterior.`, progress: done };
+    if (P.tiers === 2 && S.elev != null && !inR(S.elev, S.sub === 'up' ? UP : LEVEL)) return { head, cls: 'warn',
+      txt: S.sub === 'up' ? `${num}: en posición. Inclina el móvil hacia arriba unos 30° (ahora ${Math.round(S.elev)}°) y dispara.` : `${num}: en posición. Pon el móvil horizontal (ahora ${Math.round(S.elev)}°) y dispara.`, progress: done };
     return { head, cls: 'ok', txt: `${num}: en posición (${fmt(dist)} m, ${fmt(a)}°). Centra el jalón y dispara.`, progress: done };
   };
   const fmt = (x) => x.toFixed(1).replace('.', ',');
+
+  // ----- distancia al centro con un marcador ArUco en el jalón -----
+  // Z = f·lado / lado_en_px. Se usa el mayor de los lados verticales y horizontales medidos:
+  // al rodear el jalón el marcador se ve de lado y los horizontales se acortan, los verticales no.
+  Plot.markerDistance = (markers, fpx, sideM, ox = 0, oy = 0, W = 1) => {
+    let best = null;
+    for (const m of markers || []) {
+      const c = m.c, L = (i, j) => Math.hypot(c[2*i] - c[2*j], c[2*i+1] - c[2*j+1]);
+      const px = Math.max((L(0, 3) + L(1, 2)) / 2, (L(0, 1) + L(2, 3)) / 2);
+      if (!(px > 8)) continue;
+      const z = fpx * sideM / px, x = (c[0] + c[2] + c[4] + c[6]) / 4 + ox;
+      if (!best || px > best.px) best = { z, px, off: x / W - 0.5 };
+    }
+    return best;
+  };
+  Plot.setDistance = (d) => { if (d) S.dist = { ...d, t: Date.now() }; };
+  const distNow = () => (S.dist && Date.now() - S.dist.t < 1500) ? S.dist : null;
+  const tolR = (r) => Math.max(0.4, 0.04 * r);
+  Plot.distLine = () => {
+    if (!S.on || !S.plan.markerCm) return null;
+    const d = distNow();
+    if (!d) return { cls: 'warn', txt: 'Marcador del centro no visto: apunta al jalón.' };
+    const target = S.phase === 'trans' ? S.plan.rings[S.ring + 1].r : ringNow().r, e = d.z - target;
+    const txt = `Centro a ${fmt(d.z)} m (vuelta a ${fmt(target)} m)`;
+    if (S.phase === 'trans') return { cls: Math.abs(e) <= tolR(target) ? 'ok' : 'warn', txt: Math.abs(e) <= tolR(target) ? `${txt}: has llegado.` : `${txt}: acércate ${fmt(e)} m.` };
+    if (Math.abs(e) <= tolR(target)) return { cls: 'ok', txt: `${txt} ✓` };
+    return { cls: 'bad', txt: e > 0 ? `${txt}: acércate ${fmt(e)} m.` : `${txt}: aléjate ${fmt(-e)} m.` };
+  };
 
   // Mapa: círculo de la parcela, vueltas, estaciones hechas y posición actual
   Plot.draw = (cv) => {
@@ -129,7 +177,7 @@
     P.rings.forEach((g, i) => {
       c.setLineDash([3 * dpr, 4 * dpr]); c.strokeStyle = i === S.ring ? '#fff' : '#fff6';
       c.beginPath(); c.arc(m, m, g.r * k, 0, 7); c.stroke(); c.setLineDash([]);
-      const done = i < S.ring ? g.n : (i === S.ring && S.phase === 'ring' ? Math.min(g.n, S.shots) : (i === S.ring ? g.n : 0));
+      const done = i < S.ring ? g.n : (i === S.ring && S.phase === 'ring' ? Math.min(g.n, Math.ceil(S.shots / (P.tiers === 2 ? 2 : 1))) : (i === S.ring ? g.n : 0));
       for (let s = 0; s < g.n; s++) {
         const th = Math.PI / 2 + dir * s * g.deg * rad, x = m + g.r * k * Math.cos(th), y = m + g.r * k * Math.sin(th);
         c.fillStyle = s < done ? '#2fbf71' : '#ffffff55'; c.beginPath(); c.arc(x, y, (s < done ? 2.2 : 1.4) * dpr, 0, 7); c.fill();

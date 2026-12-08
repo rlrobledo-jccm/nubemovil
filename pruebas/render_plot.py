@@ -50,16 +50,18 @@ def render(Rcw, C):
     else: img = cv2.GaussianBlur(img, (3, 3), 0.6)
     return np.clip(img.astype(np.float32) + rng.normal(0, 2.0, img.shape), 0, 255).astype(np.uint8)
 cams = []
-for i in range(NV):
-    a = 2 * np.pi * i / NV
+TIERS = int(sys.argv[4]) if len(sys.argv) > 4 else 1
+for j in range(NV * TIERS):
+    i, tier = j // TIERS, j % TIERS
+    a = 2 * np.pi * (i + 0.5 * tier) / NV
     C = np.array([RING * np.sin(a), 0.0 + rng.normal(0, 0.05), -RING * np.cos(a)])
-    z = -C / np.linalg.norm(C); z[1] = 0.12; z /= np.linalg.norm(z)
+    z = -C / np.linalg.norm(C); z[1] = 0.12 if tier == 0 else -0.58; z /= np.linalg.norm(z)
     yaw = np.radians(rng.normal(0, 3)); cy, sy = np.cos(yaw), np.sin(yaw); z = np.array([cy*z[0]+sy*z[2], z[1], -sy*z[0]+cy*z[2]])
     x = np.cross([0, 1, 0], z); x /= np.linalg.norm(x); y = np.cross(z, x)
     Rcw = np.stack([x, y, z]); img = render(Rcw, C)
-    cv2.imwrite(f'{OUT}/foto_{i:02d}.jpg', cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 92])
-    open(f'{OUT}/foto_{i:02d}.rgba', 'wb').write(cv2.cvtColor(img, cv2.COLOR_RGB2RGBA).tobytes())
+    cv2.imwrite(f'{OUT}/foto_{j:03d}.jpg', cv2.cvtColor(img, cv2.COLOR_RGB2BGR), [cv2.IMWRITE_JPEG_QUALITY, 92])
+    open(f'{OUT}/foto_{j:03d}.rgba', 'wb').write(cv2.cvtColor(img, cv2.COLOR_RGB2RGBA).tobytes())
     cams.append({'R': Rcw.flatten().tolist(), 't': (-Rcw @ C).tolist(), 'C': C.tolist(), 'gravity': (Rcw @ np.array([0, -1, 0.])).tolist()})
-    print(i, flush=True)
+    print(j, flush=True)
 json.dump({'W': W, 'H': H, 'f': F, 'cams': cams, 'trees': trees, 'ground': GROUND}, open(f'{OUT}/gt.json', 'w'))
 print('ok')

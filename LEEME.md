@@ -169,6 +169,24 @@ En la pantalla de inicio pulsa **🎯 Nueva parcela de campo**: se crea un levan
 
 Ejemplos en calidad normal: con una parcela de 8 m y troncos de 20 cm sale una vuelta a 10 m con 105 fotos. Con 10 m y troncos de 15 cm salen dos vueltas, a 12 m (126 fotos) y a 5,5 m (58 fotos).
 
+**Altura: una o dos fotos por estación.** Con el móvil en vertical (26 mm eq.), el campo vertical es de unos 67°. Una foto horizontal hecha a 1,5 m de altura cubre los troncos hasta unos 3,5 m de altura a 3 m de distancia, 5 m a 5 m y 8 m a 10 m (algo menos si inclinas hacia abajo para ver el suelo). Para el diámetro normal (1,30 m) basta una foto. Para el fuste alto o la copa, elige «2 fotos en cada estación»: las fotos se alternan: una horizontal, medio paso más allá otra inclinada unos 30° hacia arriba, y así sucesivamente. No se hacen las dos desde el mismo sitio, porque dos fotos sin desplazamiento no tienen paralaje y en la prueba desestabilizaban la reconstrucción. La guía mide la inclinación con el sensor del móvil y te avisa cuando está bien. Las dos fotos se solapan en un 40 % aproximadamente, y así se enlazan en la misma secuencia. Esto es mejor que una segunda vuelta entera inclinada, que la app no podría enlazar con la primera. A cambio, salen el doble de fotos y el cálculo tarda el doble.
+
+Prueba sintética con 60 estaciones en un anillo de 6 m y troncos de hasta 11,6 m de altura:
+
+| Captura | Cámaras | Troncos con puntos por altura (0–2 / 4–6 / 6–8 / 8–10 / 10–12 m) | Error |
+|---|---|---|---|
+| 1 foto horizontal | 60/60, 4,4 cm | 10 / 10 / 7 / 0 / 0 de 10 | 6–8 cm |
+| 2 fotos desde el mismo sitio | 120/120, pero la vuelta se deforma (1,1 m) | — | inservible |
+| 2 fotos alternas a medio paso (la que hace la app) | 120/120, 3,3 cm | 10 / 10 / 10 / 10 / 10 de 10 | 3–4 cm |
+
+### Distancia al centro con un marcador en el jalón
+
+El móvil no sabe a qué distancia estás del centro: el GPS tiene un error de 3 a 5 m (más bajo arbolado) y contar pasos con la brújula acumula un error de 1 a 2 m en una vuelta. La forma fiable es **poner un marcador ArUco en el jalón central** (`markers.html`, por ejemplo de 20 cm de lado en un A4, a la altura del pecho). Para que se vea desde toda la vuelta, pon 3 o 4 marcadores alrededor del jalón, o usa una caja con un marcador en cada cara. Escribe el lado del marcador en la configuración de la parcela.
+
+En la cámara, la app busca el marcador en el centro de la imagen a resolución completa dos veces por segundo y calcula la distancia como focal × lado / tamaño en píxeles. Usa el lado vertical del marcador, que no se acorta al verlo de lado. Debajo de la guía de avance aparece «Centro a 11,6 m (vuelta a 12,0 m): aléjate 0,4 m». El disparo automático no dispara si estás fuera de ±max(0,4 m, 4 %) del radio de la vuelta.
+
+En la prueba sintética, con un marcador de 20 cm, el error fue del 1 al 3 % hasta 12 m (también visto a 50° de lado), y del 4 % a 15 m. Más lejos el marcador ocupa menos de 18 px y deja de detectarse; para vueltas mayores usa un marcador más grande. La primera vez, ponte a una distancia medida con cinta y pulsa «📏 Calibrar distancia»: así se corrige la focal real del vídeo de tu móvil, y el ajuste se guarda.
+
 **En la cámara:**
 
 - Aparece una línea vertical discontinua: mantén el **jalón del centro** sobre ella en todas las fotos.
