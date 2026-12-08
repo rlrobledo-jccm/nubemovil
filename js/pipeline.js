@@ -2,7 +2,7 @@
 (function (G) {
   'use strict';
   const LA = G.LA, Geo = G.Geo, SfM = G.SfM, Dense = G.Dense;
-  const P = {}; P.VERSION = 'v13';
+  const P = {}; P.VERSION = 'v15';
 
   P.resizeRGBA = (src, w, h, maxDim) => {
     const s = Math.min(1, maxDim / Math.max(w, h));
@@ -99,17 +99,31 @@
     const K = { f: P.focalFrom35(f35, W, H), cx: W / 2, cy: H / 2 };
     log(`Motor ${P.VERSION} · focal inicial: ${f35.toFixed(1)} mm eq. → ${K.f.toFixed(0)} px`);
     // 2) emparejar vecinos en la secuencia (+ cierre de bucle opcional)
-    const pairs = [], win = opts.window || 4, cand = [];
-    for (let i = 0; i < N; i++) for (let j = i + 1; j <= Math.min(N - 1, i + win); j++) cand.push([i, j]);
-    if (opts.loop && N > 2 * win) for (let i = 0; i < win; i++) for (let j = N - win; j < N; j++) if (j - i > win) cand.push([i, j]);
-    for (let c = 0; c < cand.length; c++) {
-      const [i, j] = cand[c];
+    // Ventana adaptativa: siempre se prueban la siguiente y la de después; la 3ª, 4ª… solo si la anterior conectó
+    // (si con la foto i+2 ya no hay solape, con la i+3 tampoco: ahorra la mayor parte del tiempo de emparejado).
+    const pairs = [], win = opts.window || 4, loopCand = [];
+    if (opts.loop && N > 2 * win) for (let i = 0; i < win; i++) for (let j = N - win; j < N; j++) if (j - i > win) loopCand.push([i, j]);
+    const tryPair = (i, j) => {
       const m = SfM.matchFeatures(cv, feats[i], feats[j], opts.ratio || 0.8);
       const v = SfM.verifyPair(feats[i], feats[j], m, K, 2.5, cv);
       if (v) { v.i = i; v.j = j; pairs.push(v); }
       if (v && j === i + 1 && v.medAngle * 180 / Math.PI < 0.7) log(`⚠️ Entre las fotos ${i + 1} y ${j + 1} casi no hay desplazamiento (paralaje ${(v.medAngle * 180 / Math.PI).toFixed(2)}°): ¿giraste sin moverte?`);
-      log(`Emparejando ${i + 1}↔${j + 1}: ${v ? v.matches.length : 0} correspondencias válidas${v ? `, paralaje ${(v.medAngle * 180 / Math.PI).toFixed(1)}°` : ''}`, 0.22 + 0.2 * (c + 1) / cand.length);
-      if (c % 2 === 0) await tick();
+      return v;
+    };
+    let nTried = 0;
+    for (let i = 0; i < N; i++) {
+      const ok = [];
+      for (let j = i + 1; j <= Math.min(N - 1, i + win); j++) {
+        if (j - i >= 3 && !ok[j - i - 1]) break;
+        const v = tryPair(i, j); nTried++; ok[j - i] = !!v;
+        log(`Emparejando ${i + 1}↔${j + 1}: ${v ? v.matches.length : 0} correspondencias válidas${v ? `, paralaje ${(v.medAngle * 180 / Math.PI).toFixed(1)}°` : ''}`, 0.22 + 0.18 * (i + 1) / N);
+        await tick();
+      }
+    }
+    for (const [i, j] of loopCand) {
+      const v = tryPair(i, j); nTried++;
+      log(`Cierre de vuelta ${i + 1}↔${j + 1}: ${v ? v.matches.length : 0} correspondencias válidas`, 0.4 + 0.02 * nTried / (N * 3));
+      await tick();
     }
     // tramos conectados (componentes del grafo de pares verificados) y cortes entre fotos consecutivas
     let mainPairs = pairs;
