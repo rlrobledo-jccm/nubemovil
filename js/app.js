@@ -566,11 +566,16 @@ $('#vw-ply').onclick = () => { const e = exportCloud(); download(Pipeline.toPLYo
 $('#vw-las').onclick = () => { const e = exportCloud(); download(Pipeline.toLAS(e.oc, { epsg: e.epsg }), exportName('las', e.tag)); };
 // LAS para inventario (LTM y similares): metros, Z arriba y suelo limpio (sin el ruido que queda por debajo del suelo,
 // que hundiría un MDT hecho con el punto más bajo de cada celda)
-$('#vw-ltm').onclick = () => {
+$('#vw-ltm').onclick = async () => {
   if (!V.res.scaled && !(V.useGeo && V.geo)) { toast('La nube no está en metros: fija la escala (marcador, ARCore o 📏) antes de exportar para inventario.', 6000); return; }
+  if (V.ltmBusy) return; V.ltmBusy = true; const btn = $('#vw-ltm'), label = btn.textContent;
+  btn.disabled = true; btn.textContent = '⏳ Limpiando suelo…'; toast('Generando el LAS de inventario (limpieza del suelo): unos segundos…', 4000);
+  await new Promise(r => setTimeout(r, 60)); // deja pintar el aviso antes del cálculo
+  try {
   const e = exportCloud(), g = Pipeline.groundClean(e.oc);
   download(Pipeline.toLAS({ pos: g.pos, col: g.col }, { epsg: e.epsg }), exportName('las', e.tag + '_LTM'));
   toast(`Suelo limpio: ${g.snapped.toLocaleString('es-ES')} puntos ajustados al suelo y ${g.removed.toLocaleString('es-ES')} quitados por debajo (ruido del suelo ±${(g.sigma * 100).toFixed(1)} cm).`, 6000);
+  } finally { V.ltmBusy = false; btn.disabled = false; btn.textContent = label; }
 };
 
 // Escala manual: tocar dos puntos y escribir su distancia real

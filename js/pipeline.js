@@ -474,73 +474,78 @@
   // los que están dentro del ruido. Troncos, matorral y todo lo que sobresale del suelo no se toca.
   // pos: Float64Array/Array (Z arriba, metros). Devuelve { pos, col, removed, snapped, sigma }.
   P.groundClean = (oc, opts = {}) => {
-    const pos = oc.pos, col = oc.col, n = pos.length / 3, big = 0.5, cell = opts.cell || 0.25, band = 0.3;
+    const pos = oc.pos, col = oc.col, n = pos.length / 3, big = 0.5, cell = opts.cell || 0.25, band = 0.3, MAXS = 400;
+    if (!n) return { pos, col, removed: 0, snapped: 0, sigma: 0 };
     let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
     for (let i = 0; i < n; i++) { const x = pos[3*i], y = pos[3*i+1]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
-    if (!n) return { pos, col, removed: 0, snapped: 0, sigma: 0 };
+    // agrupar índices por celda con un recuento (sin Map ni arrays por celda: rápido y con poca memoria en el móvil)
+    const group = (key, nc) => { const start = new Int32Array(nc + 1); for (let i = 0; i < key.length; i++) if (key[i] >= 0) start[key[i] + 1]++;
+      for (let c = 0; c < nc; c++) start[c + 1] += start[c]; const fill = start.slice(0, nc), idx = new Int32Array(start[nc]);
+      for (let i = 0; i < key.length; i++) if (key[i] >= 0) idx[fill[key[i]]++] = i; return { start, idx }; };
     // 1) suelo grueso: percentil 10 por celda de 0,5 m con al menos 10 puntos; se descartan las celdas que quedan más
     //    de 30 cm por encima de la mediana de su entorno 5×5 (sin suelo visto: solo tronco o matorral). En las celdas
     //    sin suelo fiable no se toca nada.
     const bx = Math.floor((x1 - x0) / big) + 1, by = Math.floor((y1 - y0) / big) + 1;
-    const lists = new Map();
-    for (let i = 0; i < n; i++) { const k = Math.floor((pos[3*i] - x0) / big) * by + Math.floor((pos[3*i+1] - y0) / big);
-      let l = lists.get(k); if (!l) lists.set(k, l = []); l.push(pos[3*i+2]); }
-    const low = new Float64Array(bx * by).fill(NaN);
-    for (const [k, l] of lists) if (l.length >= 10) { l.sort((a, b) => a - b); low[k] = l[Math.floor(l.length * 0.1)]; }
-    lists.clear();
-    const coarse = new Float64Array(bx * by).fill(NaN);
+    const kb = new Int32Array(n); for (let i = 0; i < n; i++) kb[i] = Math.floor((pos[3*i] - x0) / big) * by + Math.floor((pos[3*i+1] - y0) / big);
+    const gb = group(kb, bx * by), low = new Float64Array(bx * by).fill(NaN), tmp = new Float64Array(n);
+    for (let c = 0; c < bx * by; c++) { const a = gb.start[c], b = gb.start[c + 1]; if (b - a < 10) continue;
+      const z = tmp.subarray(0, b - a); for (let j = a; j < b; j++) z[j - a] = pos[3 * gb.idx[j] + 2]; z.sort(); low[c] = z[Math.floor((b - a) * 0.1)]; }
+    const coarse = new Float64Array(bx * by).fill(NaN), v = new Float64Array(25);
     for (let a = 0; a < bx; a++) for (let b = 0; b < by; b++) {
-      const z = low[a * by + b]; if (isNaN(z)) continue; const v = [];
+      const z = low[a * by + b]; if (isNaN(z)) continue; let k = 0;
       for (let da = -2; da <= 2; da++) for (let db = -2; db <= 2; db++) { const aa = a + da, bb = b + db;
-        if (aa >= 0 && bb >= 0 && aa < bx && bb < by && !isNaN(low[aa * by + bb])) v.push(low[aa * by + bb]); }
-      v.sort((p, q) => p - q);
-      if (v.length >= 3 && z - v[v.length >> 1] <= band) coarse[a * by + b] = z;
+        if (aa >= 0 && bb >= 0 && aa < bx && bb < by && !isNaN(low[aa * by + bb])) v[k++] = low[aa * by + bb]; }
+      const w = v.subarray(0, k).sort();
+      if (k >= 3 && z - w[k >> 1] <= band) coarse[a * by + b] = z;
     }
-    const coarseAt = (x, y) => coarse[Math.floor((x - x0) / big) * by + Math.floor((y - y0) / big)];
     // 2) puntos de la franja del suelo, por celda fina
     const fx = Math.floor((x1 - x0) / cell) + 1, fy = Math.floor((y1 - y0) / cell) + 1;
-    const cellOf = (i) => Math.floor((pos[3*i] - x0) / cell) * fy + Math.floor((pos[3*i+1] - y0) / cell);
-    const fine = new Map(), keep = new Uint8Array(n).fill(1), outZ = Float64Array.from(pos);
+    const keep = new Uint8Array(n).fill(1), outZ = Float64Array.from(pos), kf = new Int32Array(n).fill(-1);
     let removed = 0;
     for (let i = 0; i < n; i++) {
-      const g = coarseAt(pos[3*i], pos[3*i+1]); if (isNaN(g)) continue;
+      const g = coarse[kb[i]]; if (isNaN(g)) continue;
       const dz = pos[3*i+2] - g;
       if (dz < -band) { keep[i] = 0; removed++; continue; }       // muy por debajo del suelo: imposible
       if (dz > band) continue;
-      const k = cellOf(i); let l = fine.get(k); if (!l) fine.set(k, l = []); l.push(i);
+      kf[i] = Math.floor((pos[3*i] - x0) / cell) * fy + Math.floor((pos[3*i+1] - y0) / cell);
     }
-    // 3) plano local robusto por celda fina con los puntos de las 3×3 celdas vecinas
+    const gf = group(kf, fx * fy);
+    // 3) plano local robusto por celda fina con (una muestra de) los puntos de las 3×3 celdas vecinas
     let snapped = 0; const sig = [];
-    for (const [k, own] of fine) {
-      const a = Math.floor(k / fy), b = k % fy, pts = [];
-      for (let da = -1; da <= 1; da++) for (let db = -1; db <= 1; db++) { const l = fine.get((a + da) * fy + (b + db)); if (l && b + db >= 0 && b + db < fy) for (const i of l) pts.push(i); }
-      if (pts.length < 15) continue;
-      const cx = x0 + (a + 0.5) * cell, cy = y0 + (b + 0.5) * cell;
-      let use = pts, pl = null, s = 0;
+    const sx = new Float64Array(9 * MAXS), sy = new Float64Array(9 * MAXS), sz = new Float64Array(9 * MAXS), res = new Float64Array(9 * MAXS);
+    const use = new Uint8Array(9 * MAXS), srt = new Float64Array(9 * MAXS);
+    for (let a = 0; a < fx; a++) for (let b = 0; b < fy; b++) {
+      const k = a * fy + b, o0 = gf.start[k], o1 = gf.start[k + 1]; if (o0 === o1) continue;
+      const cx = x0 + (a + 0.5) * cell, cy = y0 + (b + 0.5) * cell; let m = 0;
+      for (let da = -1; da <= 1; da++) for (let db = -1; db <= 1; db++) { const aa = a + da, bb = b + db; if (aa < 0 || bb < 0 || aa >= fx || bb >= fy) continue;
+        const kk = aa * fy + bb, p0 = gf.start[kk], p1 = gf.start[kk + 1], st = Math.max(1, Math.ceil((p1 - p0) / MAXS));
+        for (let j = p0; j < p1; j += st) { const i = gf.idx[j]; sx[m] = pos[3*i] - cx; sy[m] = pos[3*i+1] - cy; sz[m] = pos[3*i+2]; m++; } }
+      if (m < 15) continue;
+      use.fill(1, 0, m); let pl = null, s = 0, nUse = m;
       for (let it = 0; it < 4; it++) {
         // mínimos cuadrados z = p0 + p1·dx + p2·dy
-        const M = new Float64Array(9), v = [0, 0, 0];
-        for (const i of use) { const r = [1, pos[3*i] - cx, pos[3*i+1] - cy], z = pos[3*i+2];
-          for (let p = 0; p < 3; p++) { v[p] += r[p] * z; for (let q = 0; q < 3; q++) M[3*p+q] += r[p] * r[q]; } }
+        const M = new Float64Array(9), r = [0, 0, 0];
+        for (let j = 0; j < m; j++) { if (!use[j]) continue; const q = [1, sx[j], sy[j]];
+          for (let p = 0; p < 3; p++) { r[p] += q[p] * sz[j]; for (let t = 0; t < 3; t++) M[3*p+t] += q[p] * q[t]; } }
         for (let p = 0; p < 3; p++) M[4*p] += 1e-6;
-        const Mi = LA.inv3(M); if (!Mi) break; pl = LA.mv3(Mi, v);
-        const res = pts.map(i => pos[3*i+2] - (pl[0] + pl[1] * (pos[3*i] - cx) + pl[2] * (pos[3*i+1] - cy)));
-        // escala robusta con la mitad inferior (lo que sobresale, matorral o raíces, no cuenta como ruido del suelo)
-        const rs = res.slice().sort((p, q) => p - q), med = rs[rs.length >> 1];
-        const mad = res.map(r => Math.abs(r - med)).sort((p, q) => p - q)[res.length >> 1];
+        const Mi = LA.inv3(M); if (!Mi) break; pl = LA.mv3(Mi, r);
+        for (let j = 0; j < m; j++) { res[j] = sz[j] - (pl[0] + pl[1] * sx[j] + pl[2] * sy[j]); srt[j] = res[j]; }
+        const rs = srt.subarray(0, m).sort(), med = rs[m >> 1];
+        for (let j = 0; j < m; j++) srt[j] = Math.abs(res[j] - med);
+        const mad = srt.subarray(0, m).sort()[m >> 1];
         s = Math.max(0.003, 1.4826 * mad);
-        const nu = pts.filter((_, j) => Math.abs(res[j] - med) < 2.5 * s);
-        if (nu.length < 10 || nu.length === use.length) break; use = nu;
+        let nu = 0; for (let j = 0; j < m; j++) { use[j] = Math.abs(res[j] - med) < 2.5 * s ? 1 : 0; nu += use[j]; }
+        if (nu < 10 || nu === nUse) break; nUse = nu;
       }
       if (!pl) continue;
       sig.push(s);
-      for (const i of own) {
+      for (let j = o0; j < o1; j++) { const i = gf.idx[j];
         const zp = pl[0] + pl[1] * (pos[3*i] - cx) + pl[2] * (pos[3*i+1] - cy), r = pos[3*i+2] - zp;
         if (r < -3 * s) { keep[i] = 0; removed++; }
         else if (r <= 3 * s) { outZ[3*i+2] = zp; snapped++; }
       }
     }
-    const m = n - removed, P2 = new Float64Array(m * 3), C2 = new Uint8Array(m * 3);
+    const nk = n - removed, P2 = new Float64Array(nk * 3), C2 = new Uint8Array(nk * 3);
     for (let i = 0, j = 0; i < n; i++) if (keep[i]) { P2[3*j] = outZ[3*i]; P2[3*j+1] = outZ[3*i+1]; P2[3*j+2] = outZ[3*i+2];
       if (col) { C2[3*j] = col[3*i]; C2[3*j+1] = col[3*i+1]; C2[3*j+2] = col[3*i+2]; } j++; }
     sig.sort((p, q) => p - q);
