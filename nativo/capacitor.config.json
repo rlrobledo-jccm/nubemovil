@@ -1,0 +1,6 @@
+{
+  "appId": "es.nubemovil.app",
+  "appName": "NubeMóvil",
+  "webDir": "www",
+  "android": { "allowMixedContent": false }
+}

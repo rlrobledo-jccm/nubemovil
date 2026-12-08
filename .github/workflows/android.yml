@@ -1,0 +1,67 @@
+# Compila el APK de Android (nativo/) y lo publica en la versión «android-ultima» del repositorio.
+name: APK Android
+
+on:
+  push:
+    branches: [main, 'claude/**']
+    paths: ['index.html', 'markers.html', 'manifest.webmanifest', 'css/**', 'js/**', 'vendor/**', 'icons/**', 'nativo/**', '.github/workflows/android.yml']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Copiar la web y sincronizar Capacitor
+        working-directory: nativo
+        run: |
+          npm ci
+          node copiar-web.mjs
+          npx cap sync android
+
+      - name: Compilar APK
+        working-directory: nativo/android
+        run: |
+          set -o pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null || true
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleDebug 2>&1 | tee ../../registro-compilacion.txt
+          cp app/build/outputs/apk/debug/app-debug.apk ../../nubemovil.apk
+
+      - name: Publicar el APK (versión «android-ultima»)
+        if: success()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          NOTAS="APK de NubeMóvil compilado desde ${GITHUB_REF_NAME} (${GITHUB_SHA::7}), compilación ${GITHUB_RUN_NUMBER}. Descarga nubemovil.apk desde el móvil e instálalo."
+          gh release delete android-ultima --yes --cleanup-tag || true
+          gh release create android-ultima nubemovil.apk --title "NubeMóvil Android (compilación ${GITHUB_RUN_NUMBER})" --notes "$NOTAS" --prerelease --target "$GITHUB_SHA"
+
+      - name: Guardar APK y registro en la rama «apk»
+        if: always()
+        run: |
+          mkdir -p /tmp/salida && cd /tmp/salida
+          git init -q -b apk
+          cp "$GITHUB_WORKSPACE/registro-compilacion.txt" . 2>/dev/null || echo "sin registro" > registro-compilacion.txt
+          cp "$GITHUB_WORKSPACE/nubemovil.apk" . 2>/dev/null || true
+          echo "rama=${GITHUB_REF_NAME} commit=${GITHUB_SHA} compilacion=${GITHUB_RUN_NUMBER} resultado=${{ job.status }}" > estado.txt
+          git add -A
+          git -c user.name=github-actions -c user.email=github-actions@users.noreply.github.com commit -qm "APK ${GITHUB_RUN_NUMBER} (${{ job.status }})"
+          git push -f "https://x-access-token:${{ github.token }}@github.com/${GITHUB_REPOSITORY}.git" apk

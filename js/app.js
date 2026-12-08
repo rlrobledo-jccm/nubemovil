@@ -19,6 +19,10 @@ function go(view) {
 document.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => go(b.dataset.go)));
 const fmtDate = (t) => new Date(t).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' });
 function download(buf, name, type = 'application/octet-stream') {
+  if (self.Nativo?.activo) {  // app Android: la WebView no descarga blobs → se guarda en Descargas/NubeMovil
+    self.Nativo.guardar(buf, name, type).then(r => toast(`Guardado en ${r.ruta}`, 4000)).catch(e => toast('No se pudo guardar: ' + (e.message || e), 6000));
+    return;
+  }
   const url = URL.createObjectURL(buf instanceof Blob ? buf : new Blob([buf], { type })); const a = document.createElement('a');
   a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
@@ -92,6 +96,7 @@ async function reindex() {
   state.project.nPhotos = ph.length; await DB.put('projects', state.project);
 }
 async function shareOrDownload(file) {
+  if (self.Nativo?.activo) { try { await self.Nativo.guardar(file, file.name, file.type, true); } catch (e) { toast('No se pudo compartir: ' + (e.message || e), 6000); } return; }
   try { if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: file.name }); return; } }
   catch (e) { if (e && e.name === 'AbortError') return; }
   download(file, file.name, file.type);
@@ -417,6 +422,7 @@ $('#btn-process').onclick = () => {
 };
 function onProgress(m) {
   if (m.frac != null) $('#proc-fill').style.width = (m.frac * 100).toFixed(1) + '%';
+  self.Nativo?.progreso?.(m);
   if (m.msg) { $('#proc-msg').textContent = m.msg; const l = $('#proc-log'); l.textContent += `[${m.t.toFixed(0)} s] ${m.msg}\n`; l.scrollTop = l.scrollHeight; }
 }
 $('#btn-run').onclick = async () => {
@@ -429,10 +435,12 @@ $('#btn-run').onclick = async () => {
   const opts = { ...q, f35, markerSize: p.markerCm ? p.markerCm / 100 : null, loop: p.loop, dense: $('#opt-dense').checked };
   $('#proc-settings').hidden = true; $('#proc-run').hidden = false; $('#proc-log').textContent = ''; procStart = Date.now();
   let wake = null; try { wake = await navigator.wakeLock?.request('screen'); } catch (e) { /* opcional */ }
+  await self.Nativo?.inicio?.();  // app Android: servicio en primer plano, el cálculo sigue con la pantalla apagada
   const photos = await DB.photos(p.id);
   const res = await ask({ type: 'process', blobs: photos.map(x => x.blob), metas: photos.map(x => ({ gravity: x.meta.gravity, f35: x.meta.f35 })), opts });
   try { wake && wake.release(); } catch (e) { /* */ }
   p.lastLog = $('#proc-log').textContent; await DB.put('projects', p);
+  self.Nativo?.fin?.(res.type === 'error' ? res.message : `${(res.pos.length / 3).toLocaleString('es-ES')} puntos · ${res.nReg}/${photos.length} fotos usadas`, res.type !== 'error');
   if (res.type === 'error') { p.lastLog += '\n❌ ' + res.message; await DB.put('projects', p); onProgress({ msg: '❌ ' + res.message, t: (Date.now() - procStart) / 1000 }); toast(res.message, 6000); return; }
   const n = res.pos.length / 3;
   await DB.put('results', { projectId: p.id, n, pos: res.posD, col: res.col, cams: res.cams, basis: res.basis, scaled: res.scaled, scaleInfo: res.scaleInfo, nReg: res.nReg, nPhotos: photos.length, upFromSensor: res.upFromSensor, gps: photos.map(x => x.meta.gps || null), log: $('#proc-log').textContent, created: Date.now() });
@@ -572,14 +580,15 @@ $('#vw-scale-apply').onclick = async () => {
 };
 
 // ---------- arranque ----------
-if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol !== 'file:' && !self.Nativo?.activo) navigator.serviceWorker.register('sw.js').catch(() => {});
 renderHome();
 
 // ---------- calibración de la focal (una sola vez por móvil) ----------
 // Las fotos de la cámara de la app no traen EXIF; se toma una foto con la cámara nativa y se guarda su focal eq. 35 mm.
-function calibF35() { const v = parseFloat(localStorage.getItem('nubemovil.f35')); return v > 0 ? v : null; }
+function calibF35() { const v = parseFloat(localStorage.getItem('nubemovil.f35')); return v > 0 ? v : (self.Nativo?.f35 || null); }  // app Android: focal leída de la cámara
 function showCalib() {
   const v = calibF35();
+  if (v && !(parseFloat(localStorage.getItem('nubemovil.f35')) > 0)) { $('#calib-status').textContent = `Focal leída de la cámara del móvil: ${v} mm eq. (no hace falta calibrar; «Calibrar cámara» la sustituye si quieres)`; return; }
   $('#calib-status').textContent = v ? `Cámara calibrada: focal ${v} mm eq. (se usa en todos los levantamientos salvo que pongas otra en opciones)` : 'Cámara sin calibrar: se supone 26 mm eq. Pulsa «Calibrar cámara» y haz una foto con la cámara del móvil.';
 }
 $('#file-calib').onchange = async (e) => {
@@ -589,3 +598,4 @@ $('#file-calib').onchange = async (e) => {
   else toast(ex.focalMM ? `La foto trae focal real (${ex.focalMM.toFixed(2)} mm) pero no la equivalente 35 mm. Prueba con la cámara nativa sin zoom ni recorte.` : 'La foto no trae datos de focal (EXIF). Hazla con la cámara nativa del móvil, sin editar ni enviar por mensajería.', 6000);
 };
 showCalib();
+addEventListener('nativo-camara', showCalib);

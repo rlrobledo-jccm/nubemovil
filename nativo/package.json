@@ -1,0 +1,17 @@
+{
+  "name": "nubemovil-nativo",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Envoltorio Android (Capacitor) de NubeMóvil",
+  "scripts": {
+    "www": "node copiar-web.mjs",
+    "sync": "node copiar-web.mjs && npx cap sync android"
+  },
+  "dependencies": {
+    "@capacitor/android": "^9.1.1",
+    "@capacitor/core": "^9.1.1"
+  },
+  "devDependencies": {
+    "@capacitor/cli": "^9.1.1"
+  }
+}
