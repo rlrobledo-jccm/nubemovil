@@ -206,6 +206,17 @@ public class NubemovilPlugin extends Plugin {
         call.resolve();
     }
 
+    @PluginMethod
+    public void version(PluginCall call) {
+        JSObject r = new JSObject();
+        try {
+            android.content.pm.PackageInfo pi = getContext().getPackageManager().getPackageInfo(getContext().getPackageName(), 0);
+            r.put("version", pi.versionName);
+            r.put("codigo", Build.VERSION.SDK_INT >= 28 ? pi.getLongVersionCode() : pi.versionCode);
+        } catch (Exception e) { r.put("version", "?"); }
+        call.resolve(r);
+    }
+
     // ---------- focal real de la cámara trasera ----------
 
     @PluginMethod

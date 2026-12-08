@@ -1,6 +1,7 @@
 // NubeMóvil – interfaz: proyectos, captura con solape en vivo, procesado y visor 3D.
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/OrbitControls.js';
+const APP_VERSION = 'v19'; // subir junto con sw.js y los VERSION del motor
 
 const $ = (s) => document.querySelector(s);
 const DB = self.DB, Pipeline = self.Pipeline;
@@ -33,7 +34,10 @@ const worker = new Worker('js/worker.js');
 let workerReady = false; const waiters = [];
 worker.onmessage = (ev) => {
   const m = ev.data;
-  if (m.type === 'ready') { workerReady = true; $('#engine-status').textContent = 'Motor de cálculo listo (funciona sin conexión).'; return; }
+  if (m.type === 'ready') { workerReady = true;
+    const mixed = (m.parts || []).some(v => v !== m.version) || m.version !== APP_VERSION;
+    $('#engine-status').textContent = mixed ? `⚠️ Versión mezclada (app ${APP_VERSION}, motor ${m.version}): cierra la app del todo y ábrela con conexión.` : 'Motor de cálculo listo (funciona sin conexión).';
+    $('#app-version').textContent = `NubeMóvil ${APP_VERSION} · motor ${m.version || '?'}` + (self.Nativo?.apk ? ` · APK ${self.Nativo.apk}` : ''); return; }
   if (m.type === 'loading') return;
   for (let i = 0; i < waiters.length; i++) if (waiters[i](m)) { waiters.splice(i, 1); break; }
   if (m.type === 'progress') onProgress(m);
