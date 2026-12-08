@@ -17,7 +17,7 @@
 <!-- Inicio -->
 <section id="v-home" class="view active">
   <header><h1>NubeMóvil</h1><p class="sub">Nube de puntos 3D a partir de una secuencia de fotos con solape. Todo se calcula en este móvil.</p></header>
-  <div class="row"><button id="btn-new" class="primary">＋ Nuevo levantamiento</button></div>
+  <div class="row wrap"><button id="btn-new" class="primary">＋ Nuevo levantamiento</button><button id="btn-new-plot" class="accent">🎯 Nueva parcela de campo</button></div>
   <h2>Levantamientos</h2>
   <ul id="project-list" class="list"></ul>
   <div class="row small">
@@ -41,7 +41,9 @@
     <button id="btn-process" class="accent">⚙️ Generar nube</button>
     <button id="btn-view" class="ghost" disabled>🧊 Ver nube</button>
     <button id="btn-export-photos" class="ghost">📤 Exportar fotos</button>
+    <button id="btn-plot" class="ghost">🎯 Parcela circular</button>
   </div>
+  <p class="hint" id="plot-status" hidden></p>
   <p class="hint">Las fotos se guardan dentro de la app (no en la galería). Toca una foto para compartirla o guardarla; «Exportar fotos» las saca todas en un .zip con sus datos de solape y GPS.</p>
   <div id="photo-grid" class="grid"></div>
   <div class="row small"><button id="btn-del-project" class="danger ghost">Borrar levantamiento</button></div>
@@ -53,6 +55,7 @@
     <video id="video" playsinline muted autoplay></video>
     <img id="ghost" alt="">
     <canvas id="overlay"></canvas>
+    <div id="plot-cross" hidden></div>
   </div>
   <div id="cam-top">
     <button class="back round" id="cap-close">✕</button>
@@ -66,6 +69,10 @@
     <span id="auto-state"></span></div>
   <div id="expo-box" hidden><span>☀</span><input id="expo" type="range"><span id="expo-val"></span></div>
   <div id="clip-warn" hidden>Zonas quemadas (blanco puro): baja la exposición ☀</div>
+  <div id="plot-hud" hidden>
+    <canvas id="plot-map"></canvas>
+    <div id="plot-txt"><b id="plot-head"></b><span id="plot-msg"></span><span id="plot-dist" hidden></span><span class="row" style="margin:0;gap:6px"><button id="plot-next" hidden></button><button id="plot-cal" hidden>📏 Calibrar distancia</button></span></div>
+  </div>
   <div id="cam-bottom">
     <div id="cap-count">0</div><small id="gps-badge"></small>
     <button id="shutter" aria-label="Disparar"></button>
@@ -136,6 +143,28 @@
   <form method="dialog"><button class="primary">Entendido</button></form>
 </dialog>
 
+<!-- Parcela circular -->
+<dialog id="plot-dlg">
+  <h2>🎯 Parcela circular</h2>
+  <p class="hint">Fija el centro con un jalón bien visible. La app calcula desde dónde hacer las fotos (vueltas alrededor del centro, mirándolo) y en la cámara te dice cuánto avanzar entre fotos usando el giro del móvil.</p>
+  <div class="card">
+    <label>Radio de la parcela (m) <input id="pl-r" type="number" inputmode="decimal" step="0.5" min="2" max="30" value="10"></label>
+    <label>Diámetro mínimo de tronco que quieres sacar (cm) <input id="pl-d" type="number" inputmode="decimal" step="1" min="5" max="80" value="15"></label>
+    <label>Fotos en cada estación
+      <select id="pl-t"><option value="1">1 (tronco y suelo, hasta 4–8 m)</option><option value="2">2 (+ otra 30° arriba: fuste y copa)</option></select></label>
+    <label>Marcador en el jalón central: lado en cm (opcional, para medir la distancia al centro)
+      <input id="pl-m" type="number" inputmode="decimal" step="0.1" min="5" max="60" placeholder="vacío = sin marcador"></label>
+    <label>Calidad con la que vas a procesar
+      <select id="pl-q"><option value="normal">Normal</option><option value="high">Alta</option></select></label>
+  </div>
+  <div id="pl-plan" class="card small"></div>
+  <form method="dialog" class="row wrap">
+    <button id="pl-on" class="primary" value="on">Activar en la cámara</button>
+    <button id="pl-off" class="ghost" value="off">Quitar</button>
+    <button class="ghost" value="cancel">Cerrar</button>
+  </form>
+</dialog>
+
 <div id="toast" hidden></div>
 
 <script src="js/linalg.js"></script>
@@ -143,6 +172,7 @@
 <script src="js/fivept.js"></script>
 <script src="js/pipeline.js"></script>
 <script src="js/exif.js"></script>
+<script src="js/plot.js"></script>
 <script src="js/db.js"></script>
 <script src="js/zip.js"></script>
 <script src="js/nativo.js"></script>

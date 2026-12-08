@@ -54,7 +54,7 @@ async function renderHome() {
   for (const p of ps) {
     const li = document.createElement('li');
     li.innerHTML = `<span><b></b><br><small>${fmtDate(p.created)} · ${p.nPhotos || 0} fotos${p.hasCloud ? ' · nube ✓' : ''}</small></span><span>›</span>`;
-    li.querySelector('b').textContent = p.name;
+    li.querySelector('b').textContent = (p.plot ? '🎯 ' : '') + p.name;
     li.onclick = () => openProject(p.id);
     list.appendChild(li);
   }
@@ -63,6 +63,12 @@ $('#btn-new').onclick = async () => {
   const name = `Levantamiento ${new Date().toLocaleDateString('es-ES')} ${new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}`;
   const id = await DB.put('projects', { name, created: Date.now(), nPhotos: 0 });
   await openProject(id);
+};
+// Parcela de campo: levantamiento nuevo con el modo parcela circular; al activarlo se abre la cámara
+$('#btn-new-plot').onclick = async () => {
+  const name = `Parcela ${new Date().toLocaleDateString('es-ES')} ${new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}`;
+  const id = await DB.put('projects', { name, created: Date.now(), nPhotos: 0 });
+  await openProject(id); state.plotNew = true; $('#btn-plot').onclick();
 };
 $('#btn-help').onclick = () => $('#help').showModal();
 
@@ -74,6 +80,7 @@ async function renderProject() {
   state.photos = await DB.photos(p.id);
   const res = await DB.get('results', p.id);
   $('#btn-view').disabled = !res;
+  plotStatus();
   const ov = state.photos.slice(1).map(ph => ph.meta.overlap).filter(v => v != null);
   const low = ov.filter(v => v < 0.5).length;
   $('#p-stats').textContent = `${state.photos.length} fotos` + (ov.length ? ` · solape medio ${(100 * ov.reduce((a, b) => a + b, 0) / ov.length).toFixed(0)} %` : '') +
@@ -190,6 +197,7 @@ $('#btn-capture').onclick = async () => {
   motion.qShot = motion.q ? motion.q.slice() : null;
   renderAuto();
   layoutOverlay(); state.liveTimer = setInterval(liveTick, 300); state.statsTimer = setInterval(frameStats, 150);
+  plotCaptureStart();
 };
 // Compensación de exposición (Chrome Android; en iOS no está disponible desde la web)
 // Exposición automática: si hay zonas quemadas baja la compensación; si la imagen queda oscura y sin quemados, la sube.
@@ -270,7 +278,7 @@ function startGPS() {
 }
 function stopCamera() {
   if (state.gpsWatch != null) { navigator.geolocation.clearWatch(state.gpsWatch); state.gpsWatch = null; }
-  clearInterval(state.liveTimer); state.liveTimer = null; clearInterval(state.statsTimer); state.statsTimer = null; still.prev = null; still.diffs = []; still.sharp = [];
+  clearInterval(state.liveTimer); state.liveTimer = null; clearInterval(state.statsTimer); state.statsTimer = null; clearInterval(state.plotTimer); state.plotTimer = null; clearInterval(state.markerTimer); state.markerTimer = null; still.prev = null; still.diffs = []; still.sharp = [];
   if (state.stream) { state.stream.getTracks().forEach(t => t.stop()); state.stream = null; }
 }
 $('#cap-close').onclick = () => go('project');
@@ -324,7 +332,8 @@ async function autoCheck(r) {
   if (!auto.on || auto.shooting || !state.photos.length || !r) { $('#auto-state').textContent = ''; return; }
   const T = AUTO_T[autoStep()], par = r.parallax || 0, st = still.last || { sharpOk: true };
   const linked = r.inliers >= 15 && r.overlap >= 0.15 && par <= 20;
-  const enough = par >= 0.6 * T || r.overlap <= 0.6;
+  const plotReady = self.Plot.stepReady(); // modo parcela: el paso lo marca el giro alrededor del centro
+  const enough = plotReady != null ? plotReady : (par >= 0.6 * T || r.overlap <= 0.6);
   const gyroOk = motion.rate == null || Date.now() - (motion.rateT || 0) > 1000 || motion.rate < 60;
   const now = Date.now();
   if (linked && enough) { if (!auto.readySince) auto.readySince = now; } else auto.readySince = 0;
@@ -406,6 +415,7 @@ async function shoot(force) {
   const r = state.live && state.photos.length ? state.live : null;
   const gpsNow = state.gps && Date.now() - state.gps.t < 10000 ? { ...state.gps } : null;
   const meta = { source: 'camera', gravity: gravityCam(), gps: gpsNow, overlap: r ? r.overlap : null, inliers: r ? r.inliers : null, parallax: r ? r.parallax : null, shift: r ? r.shift : null, f35: null };
+  meta.plot = self.Plot.onShot(); if (meta.plot) { state.project.plot.state = self.Plot.saveable(); DB.put('projects', state.project); }
   meta.rotPrev = rotSinceShot(); meta.q = motion.q ? Array.from(motion.q) : null; meta.expo = expo.ec ? expo.val : null; motion.qShot = motion.q ? motion.q.slice() : null;
   const rec = await addPhoto(blob, meta);
   $('#cap-count').textContent = state.photos.length;
@@ -602,3 +612,83 @@ $('#file-calib').onchange = async (e) => {
 };
 showCalib();
 addEventListener('nativo-camara', showCalib);
+
+
+// ---------- modo parcela circular ----------
+// Plan de vueltas alrededor de un centro fijo (js/plot.js) y guía en la cámara.
+const Plot = self.Plot;
+function plotStatus() {
+  const pl = state.project && state.project.plot, el = $('#plot-status');
+  el.hidden = !pl;
+  if (pl) el.textContent = `🎯 Parcela de ${pl.plan.R} m activa: ${pl.plan.rings.map((g, i) => `vuelta ${i + 1} a ${g.r} m (${g.n} fotos)`).join(', ')}. Profundidad útil ≈ ${pl.plan.Zu} m.`;
+}
+function plotPlanFromForm() {
+  return Plot.plan({ R: parseFloat($('#pl-r').value) || 10, D: (parseFloat($('#pl-d').value) || 15) / 100, quality: $('#pl-q').value, tiers: +$('#pl-t').value || 1, markerCm: parseFloat($('#pl-m').value) || null, f35: state.project.f35 || calibF35() || 26 });
+}
+function renderPlotPlan() {
+  const P = plotPlanFromForm(), c = (x) => String(x).replace('.', ',');
+  $('#pl-plan').innerHTML = `<p>Con troncos de ${c(P.D * 100)} cm y calidad ${P.quality === 'high' ? 'alta' : 'normal'}, los troncos salen bien hasta unos <b>${c(P.Zu)} m</b> de la cámara más cercana que los ve.
+    Más lejos ocupan menos de 8 píxeles en la nube densa y dan pocos puntos y ruidosos.</p>
+    <table><tr><th>Vuelta</th><th>Radio</th><th>Estaciones</th><th>Giro</th><th>Paso</th></tr>
+    ${P.rings.map((g, i) => `<tr><td>${i + 1}</td><td>${c(g.r)} m</td><td>${g.n}</td><td>${c(g.deg.toFixed(1))}°</td><td>${c(g.step.toFixed(2))} m</td></tr>`).join('')}</table>
+    <p>Total ≈ ${P.total} fotos${P.tiers === 2 ? ' (2 por estación: horizontal y otra inclinada unos 30° hacia arriba, sin moverte)' : ''}.${P.rings.length > 1 ? ' Entre vueltas, camina hacia el centro con una foto por paso para enlazarlas.' : ''}
+    Todas las fotos miran al centro. Para mantener el radio, lleva una cinta o cuerda atada al jalón central, o marca antes el círculo.</p>`;
+  return P;
+}
+$('#btn-plot').onclick = () => {
+  const pl = state.project.plot;
+  if (pl) { $('#pl-r').value = pl.plan.R; $('#pl-d').value = Math.round(pl.plan.D * 100); $('#pl-q').value = pl.plan.quality; $('#pl-t').value = String(pl.plan.tiers || 1); $('#pl-m').value = pl.plan.markerCm || ''; }
+  renderPlotPlan(); $('#pl-off').hidden = !pl; $('#plot-dlg').showModal();
+};
+['#pl-r', '#pl-d', '#pl-q', '#pl-t', '#pl-m'].forEach(id => $(id).addEventListener('input', renderPlotPlan));
+$('#plot-dlg').addEventListener('close', async () => {
+  const v = $('#plot-dlg').returnValue; if (v !== 'on') state.plotNew = false;
+  if (v === 'on') { state.project.plot = { plan: renderPlotPlan(), state: null };
+    if (state.photos.length) toast('El levantamiento ya tiene fotos: la guía de parcela empieza a contar desde la próxima.', 4500); }
+  else if (v === 'off') delete state.project.plot; else return;
+  await DB.put('projects', state.project); plotStatus();
+  if (v === 'on' && state.plotNew) { state.plotNew = false; $('#btn-capture').onclick(); }
+});
+function plotCaptureStart() {
+  const pl = state.project.plot;
+  $('#plot-hud').hidden = !pl; $('#plot-cross').hidden = !pl;
+  if (!pl) { Plot.start(null); return; }
+  Plot.start(pl.plan, pl.state);
+  const tick = () => {
+    const g = Plot.guide(); if (!g) return;
+    $('#plot-hud').className = g.cls; $('#plot-head').textContent = g.head; $('#plot-msg').textContent = g.txt;
+    $('#plot-next').hidden = !g.btn; if (g.btn) $('#plot-next').textContent = g.btn;
+    const dl = Plot.distLine(); $('#plot-dist').hidden = !dl;
+    if (dl) { $('#plot-dist').textContent = dl.txt; $('#plot-dist').className = 'd-' + dl.cls; }
+    Plot.draw($('#plot-map'));
+  };
+  tick(); state.plotTimer = setInterval(tick, 200);
+  $('#plot-cal').hidden = !pl.plan.markerCm;
+  if (pl.plan.markerCm) state.markerTimer = setInterval(markerTick, 500);
+}
+// Distancia al centro: busca el marcador en un recorte central del vídeo a resolución completa
+// (el jalón va centrado en la línea vertical). Focal: calibrada (f35) o 26 mm, con factor de corrección propio.
+let markerBusy = false;
+async function markerTick() {
+  const v = $('#video'), pl = state.project && state.project.plot; if (markerBusy || !v.videoWidth || !workerReady || !pl) return;
+  markerBusy = true;
+  try {
+    const W = v.videoWidth, H = v.videoHeight, cw = Math.min(W, 720), ch = Math.min(H, 960), ox = (W - cw) >> 1, oy = (H - ch) >> 1;
+    const c = markerTick.c || (markerTick.c = document.createElement('canvas')); c.width = cw; c.height = ch;
+    const ctx = c.getContext('2d', { willReadFrequently: true }); ctx.drawImage(v, ox, oy, cw, ch, 0, 0, cw, ch);
+    const d = ctx.getImageData(0, 0, cw, ch).data, g = new Uint8Array(cw * ch);
+    for (let i = 0; i < cw * ch; i++) g[i] = (d[4*i] * 77 + d[4*i+1] * 150 + d[4*i+2] * 29) >> 8;
+    const r = await ask({ type: 'marker', gray: g, w: cw, h: ch }, [g.buffer]);
+    const f35 = state.project.f35 || calibF35() || 26, k = parseFloat(localStorage.getItem('nubemovil.distK')) || 1;
+    const m = Plot.markerDistance(r.markers, Pipeline.focalFrom35(f35, W, H) * k, pl.plan.markerCm / 100, ox, oy, W);
+    Plot.setDistance(m); state.lastMarker = m;
+  } finally { markerBusy = false; }
+}
+$('#plot-cal').onclick = () => {
+  const m = state.lastMarker; if (!m || Date.now() - (Plot.state.dist || {}).t > 1500) { toast('Apunta al marcador del jalón para calibrar.'); return; }
+  const real = parseFloat((prompt(`La app mide ${m.z.toFixed(2)} m. Escribe la distancia real medida con cinta (m):`) || '').replace(',', '.'));
+  if (!(real > 0)) return;
+  const k = (parseFloat(localStorage.getItem('nubemovil.distK')) || 1) * real / m.z; localStorage.setItem('nubemovil.distK', String(k));
+  toast(`Distancia calibrada (factor ${k.toFixed(3)}). Se guarda en este móvil.`, 4000);
+};
+$('#plot-next').onclick = async () => { Plot.nextRing(); state.project.plot.state = Plot.saveable(); await DB.put('projects', state.project); };
