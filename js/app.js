@@ -183,6 +183,7 @@ function gravityCam() {
 }
 
 $('#btn-capture').onclick = async () => {
+  if (await arCaptureStart()) return; // app Android en modo parcela: cámara de ARCore con posición respecto al centro
   go('capture'); await enableMotion();
   try {
     state.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } } });
@@ -277,6 +278,7 @@ function startGPS() {
     }, () => { $('#gps-badge').textContent = 'sin GPS'; }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }); } catch (e) { /* */ }
 }
 function stopCamera() {
+  arStop();
   if (state.gpsWatch != null) { navigator.geolocation.clearWatch(state.gpsWatch); state.gpsWatch = null; }
   clearInterval(state.liveTimer); state.liveTimer = null; clearInterval(state.statsTimer); state.statsTimer = null; clearInterval(state.plotTimer); state.plotTimer = null; clearInterval(state.markerTimer); state.markerTimer = null; still.prev = null; still.diffs = []; still.sharp = [];
   if (state.stream) { state.stream.getTracks().forEach(t => t.stop()); state.stream = null; }
@@ -396,6 +398,7 @@ function drawOverlay() {
 let lostArmed = 0;
 $('#shutter').onclick = () => shoot(false);
 async function shoot(force) {
+  if (state.ar) return arShoot();
   const v = $('#video'); if (!v.videoWidth) return;
   const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
   c.getContext('2d').drawImage(v, 0, 0);
@@ -656,6 +659,8 @@ function plotCaptureStart() {
   Plot.start(pl.plan, pl.state);
   const tick = () => {
     const g = Plot.guide(); if (!g) return;
+    if (state.ar && !state.ar.centro) Object.assign(g, { head: '📍 Marca el centro de la parcela', cls: 'warn', btn: null, progress: 0,
+      txt: 'Ponte junto al jalón central con el móvil pegado a él, a la altura a la que lo vas a llevar. Cuando arriba ponga «seguimiento OK», pulsa «📍 Marcar centro».' });
     $('#plot-hud').className = g.cls; $('#plot-head').textContent = g.head; $('#plot-msg').textContent = g.txt;
     $('#plot-next').hidden = !g.btn; if (g.btn) $('#plot-next').textContent = g.btn;
     const dl = Plot.distLine(); $('#plot-dist').hidden = !dl;
@@ -670,6 +675,7 @@ function plotCaptureStart() {
 // (el jalón va centrado en la línea vertical). Focal: calibrada (f35) o 26 mm, con factor de corrección propio.
 let markerBusy = false;
 async function markerTick() {
+  if (state.ar) return arMarkerTick();
   const v = $('#video'), pl = state.project && state.project.plot; if (markerBusy || !v.videoWidth || !workerReady || !pl) return;
   markerBusy = true;
   try {
@@ -692,3 +698,93 @@ $('#plot-cal').onclick = () => {
   toast(`Distancia calibrada (factor ${k.toFixed(3)}). Se guarda en este móvil.`, 4000);
 };
 $('#plot-next').onclick = async () => { Plot.nextRing(); state.project.plot.state = Plot.saveable(); await DB.put('projects', state.project); };
+
+// ---------- ARCore (solo app Android, modo parcela) ----------
+// ARCore tiene la cámara y la pinta detrás de la página; da la posición del móvil respecto a un ancla puesta en el centro
+// (marcado con el móvil junto al jalón). Con eso la guía sabe la distancia real al centro y cuánto has avanzado en la vuelta.
+// Si se pierde el seguimiento, sigue el giróscopo y, si hay marcador en el jalón, la distancia por el marcador.
+const AR_MOTIVOS = { INSUFFICIENT_LIGHT: 'poca luz', EXCESSIVE_MOTION: 'te mueves demasiado rápido', INSUFFICIENT_FEATURES: 'poca textura a la vista', CAMERA_UNAVAILABLE: 'cámara ocupada', BAD_STATE: 'error interno' };
+async function arCaptureStart() {
+  const N = self.Nativo;
+  if (!N?.activo || !N.ar || !state.project.plot || localStorage.getItem('nubemovil.sinAR') === '1') return false;
+  const disp = await N.ar.disponible(); if (!disp.soportado && !disp.transitorio) return false;
+  let r;
+  try { r = await N.ar.iniciar(); }
+  catch (e) { toast('ARCore no disponible (' + (e.message || e) + '). Se usa la cámara normal con giróscopo y marcador.', 6000); return false; }
+  if (r.estado === 'instalando') { toast('Instala «Servicios de Google Play para RA» desde la tienda y vuelve a abrir la cámara.', 7000); return true; }
+  go('capture'); await enableMotion();
+  state.ar = { centro: false, res: r.res, shooting: false };
+  document.body.classList.add('ar');
+  startGPS(); $('#cap-count').textContent = state.photos.length;
+  const last = state.photos[state.photos.length - 1]; if (last) $('#last-thumb').src = URL.createObjectURL(last.thumb); else $('#last-thumb').removeAttribute('src');
+  state.live = null; $('#ov-fill').style.width = '0%'; $('#ov-text').textContent = 'ARCore: iniciando…';
+  renderAuto(); plotCaptureStart(); Plot.setARMode(true, 'Iniciando seguimiento');
+  $('#plot-center').hidden = false;
+  state.arTimer = setInterval(arTick, 100);
+  return true;
+}
+function arStop() {
+  if (!state.ar) return;
+  clearInterval(state.arTimer); state.arTimer = null; state.ar = null;
+  self.Nativo.ar.parar(); document.body.classList.remove('ar');
+  Plot.setARMode(false); $('#plot-center').hidden = true;
+}
+let arBusy = false;
+async function arTick() {
+  if (arBusy || !state.ar) return; arBusy = true;
+  try {
+    const e = await self.Nativo.ar.estado(); if (!state.ar) return;
+    state.ar.centro = e.centro;
+    const ok = e.track === 'TRACKING' && e.dx != null;
+    $('#plot-center').textContent = e.centro ? '📍 Volver a marcar centro' : '📍 Marcar centro';
+    $('#ov-text').textContent = `ARCore ${e.res} · ` + (ok ? 'seguimiento OK' : 'seguimiento perdido' + (AR_MOTIVOS[e.motivo] ? ` (${AR_MOTIVOS[e.motivo]})` : ''));
+    $('#ov-fill').style.width = ok ? '100%' : '0%'; $('#ov-fill').style.background = ok ? '#2fbf71' : '#e5484d';
+    if (ok && e.centro) {
+      const d = Math.hypot(e.dx, e.dz), az = Math.atan2(e.dz, e.dx) * 180 / Math.PI;
+      let facing = 0; // + = hay que girar a la derecha para mirar al centro
+      if (Math.hypot(e.fx, e.fz) > 0.2 && d > 0.5) { facing = (Math.atan2(-e.dz, -e.dx) - Math.atan2(e.fz, e.fx)) * 180 / Math.PI; facing = ((facing % 360) + 540) % 360 - 180; }
+      Plot.setARMode(true, '');
+      Plot.setAR({ d, az, facing, elev: Math.asin(Math.max(-1, Math.min(1, e.fy))) * 180 / Math.PI });
+    } else {
+      Plot.setAR(null);
+      Plot.setARMode(true, ok ? 'Falta marcar el centro' : 'Seguimiento perdido' + (AR_MOTIVOS[e.motivo] ? ` (${AR_MOTIVOS[e.motivo]})` : ''));
+    }
+    if (auto.on && state.ar.centro) autoCheck({ inliers: 99, overlap: 1, parallax: 0 }); // el paso lo decide la posición
+  } catch (err) { /* sesión parándose */ } finally { arBusy = false; }
+}
+$('#plot-center').onclick = async () => {
+  if (!state.ar) return;
+  if (state.ar.centro && !confirm('¿Volver a marcar el centro aquí? Las distancias pasarán a medirse desde este punto.')) return;
+  try { await self.Nativo.ar.centro(); if (navigator.vibrate) navigator.vibrate(40); toast('Centro marcado. Aléjate hasta la primera vuelta mirando al jalón.', 4000); }
+  catch (e) { toast(e.message || String(e), 5000); }
+};
+async function arShoot() {
+  if (!state.ar || state.ar.shooting) return; state.ar.shooting = true;
+  try {
+    $('#cam-wrap').classList.remove('flash'); void $('#cam-wrap').offsetWidth; $('#cam-wrap').classList.add('flash');
+    const f = await self.Nativo.ar.foto();
+    if (state.photos.length) { const m0 = state.photos[0].meta; if ((m0.w > m0.h) !== (f.w > f.h)) { toast('Mantén la misma orientación que la primera foto.'); return; } }
+    const p = f.pose || {};
+    const gpsNow = state.gps && Date.now() - state.gps.t < 10000 ? { ...state.gps } : null;
+    const meta = { source: 'arcore', gravity: p.gravedad || gravityCam(), gps: gpsNow, overlap: null, inliers: null, parallax: null, shift: null, f35: f.f35 || null,
+      ar: { track: f.track, centro: !!p.centro, pos: p.dx != null ? [p.dx, p.dy, p.dz] : null, q: p.q || null, K: [f.fx, f.fy, f.cx, f.cy] } };
+    meta.plot = Plot.onShot(); if (meta.plot) { state.project.plot.state = Plot.saveable(); DB.put('projects', state.project); }
+    meta.rotPrev = rotSinceShot(); meta.q = motion.q ? Array.from(motion.q) : null; meta.expo = null; motion.qShot = motion.q ? motion.q.slice() : null;
+    const rec = await addPhoto(f.blob, meta);
+    $('#cap-count').textContent = state.photos.length; $('#last-thumb').src = URL.createObjectURL(rec.thumb);
+    if (navigator.vibrate) navigator.vibrate(30);
+  } catch (e) { toast('No se pudo hacer la foto: ' + (e.message || e), 4000); }
+  finally { if (state.ar) state.ar.shooting = false; }
+}
+// Si se pierde el seguimiento y hay marcador en el jalón, se mide la distancia con el marcador sobre la imagen de ARCore
+async function arMarkerTick() {
+  const pl = state.project && state.project.plot; if (Plot.arFresh() || markerBusy || !workerReady || !pl || !pl.plan.markerCm) return;
+  markerBusy = true;
+  try {
+    const r = await self.Nativo.ar.gris();
+    const res = await ask({ type: 'marker', gray: r.gray, w: r.w, h: r.h }, [r.gray.buffer]);
+    const k = parseFloat(localStorage.getItem('nubemovil.distK')) || 1;
+    const m = Plot.markerDistance(res.markers, r.fpx * k, pl.plan.markerCm / 100, r.ox, r.oy, r.W);
+    Plot.setDistance(m); state.lastMarker = m;
+  } catch (e) { /* */ } finally { markerBusy = false; }
+}

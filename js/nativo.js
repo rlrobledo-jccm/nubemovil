@@ -29,6 +29,26 @@
     return r;
   }).catch((e) => { console.warn('Focal de la cámara no disponible', e); return null; });
 
+  // ---- ARCore: posición del móvil respecto al centro de la parcela ----
+  // La cámara la tiene ARCore y se pinta detrás de la página (que se vuelve transparente).
+  N.ar = {
+    disponible: () => llamar('arDisponible').catch(() => ({ soportado: false })),
+    iniciar: () => llamar('arIniciar'),
+    parar: () => llamar('arParar').catch(() => {}),
+    estado: () => llamar('arEstado'),
+    centro: () => llamar('arCentro'),
+    foto: async () => {
+      const r = await llamar('arFoto');
+      const bin = atob(r.b64), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+      r.blob = new Blob([u8], { type: 'image/jpeg' }); delete r.b64; return r;
+    },
+    gris: async () => {
+      const r = await llamar('arGris');
+      const bin = atob(r.b64), g = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) g[i] = bin.charCodeAt(i);
+      r.gray = g; delete r.b64; return r;
+    },
+  };
+
   // ---- guardar (Descargas/NubeMovil) o compartir ficheros ----
   const b64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
   N.guardar = async (blob, nombre, tipo, compartir = false) => {

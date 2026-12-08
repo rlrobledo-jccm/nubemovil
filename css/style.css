@@ -72,3 +72,8 @@ dialog { border:0; border-radius:16px; max-width:560px; width:92%; } dialog li {
 #plot-hud[hidden], #plot-hud [hidden], #plot-cross[hidden], #plot-status[hidden] { display:none !important; }
 #plot-dist { font-size:.82rem; } .d-ok { color:#8ef0b5; } .d-warn { color:#ffd479; } .d-bad { color:#ff9a9d; }
 #plot-cal { padding:.35rem .7rem; background:#ffffff22; color:#fff; border-radius:8px; font-size:.82rem; }
+
+/* App Android con ARCore: la imagen de la cámara la pinta Android detrás de la página */
+html:has(body.ar), body.ar, body.ar #v-capture, body.ar #cam-wrap { background:transparent !important; }
+body.ar #video, body.ar #ghost, body.ar #overlay, body.ar #ghost-toggle, body.ar #expo-mode, body.ar #expo-box, body.ar #clip-warn { display:none !important; }
+#plot-center { font-weight:600; }

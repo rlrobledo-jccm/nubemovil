@@ -149,10 +149,10 @@ public class ArCamara implements GLSurfaceView.Renderer {
         o.put("fx", -z[0]); o.put("fy", -z[1]); o.put("fz", -z[2]);
         float[] up = rel.inverse().rotateVector(new float[] { 0, 1, 0 }); // en ejes de cámara: X dcha., Y arriba, Z atrás
         com.getcapacitor.JSArray g = new com.getcapacitor.JSArray();
-        g.put((double) up[0]); g.put((double) -up[1]); g.put((double) -up[2]); // app: x dcha., y abajo, z delante
+        g.put((Object) Double.valueOf(up[0])); g.put((Object) Double.valueOf(-up[1])); g.put((Object) Double.valueOf(-up[2])); // app: x dcha., y abajo, z delante
         o.put("gravedad", g);
         com.getcapacitor.JSArray q = new com.getcapacitor.JSArray();
-        q.put((double) rel.qx()); q.put((double) rel.qy()); q.put((double) rel.qz()); q.put((double) rel.qw());
+        q.put((Object) Double.valueOf(rel.qx())); q.put((Object) Double.valueOf(rel.qy())); q.put((Object) Double.valueOf(rel.qz())); q.put((Object) Double.valueOf(rel.qw()));
         o.put("q", q);
     }
 

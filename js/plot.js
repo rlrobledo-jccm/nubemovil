@@ -53,14 +53,30 @@
 
   // ----- estado en vivo -----
   const S = Plot.state = { on: false, plan: null, ring: 0, phase: 'ring', yaw: null, lastRaw: null, shotYaw: null, startYaw: null,
-    sign: 0, shots: 0, transShots: 0, haveSensor: false, sub: 'level', elev: null };
+    sign: 0, shots: 0, transShots: 0, haveSensor: false, sub: 'level', elev: null, arMode: false, ar: null, lastAz: null, arMsg: '' };
   function onOrient(e) {
     if (e.alpha == null) return;
     const y = Plot.camYaw(e.alpha, e.beta, e.gamma); if (y == null) return;
+    if (arFresh()) { S.lastRaw = y; return; } // con ARCore el avance lo da la posición; el giróscopo solo sigue la cuenta
     if (S.lastRaw == null) S.yaw = y; else { let d = y - S.lastRaw; if (d > 180) d -= 360; if (d < -180) d += 360; S.yaw += d; }
     S.lastRaw = y; S.haveSensor = true;
     S.elev = Plot.camElev(e.beta, e.gamma);
   }
+  // ----- ARCore (app Android): posición real respecto al centro -----
+  // a = { d: distancia horizontal al centro (m), az: ángulo alrededor del centro (°, mismo sentido que el rumbo),
+  //       elev: elevación de la vista (°), facing: giro que falta para mirar al centro (°, + = a la derecha) }
+  const arFresh = () => !!(S.ar && Date.now() - S.ar.t < 600);
+  Plot.setARMode = (on, msg = '') => { S.arMode = !!on; S.arMsg = msg; if (!on) S.ar = null; };
+  Plot.setAR = (a) => {
+    if (!a) { S.ar = null; S.lastAz = null; return; }
+    const fresh = arFresh();
+    if (S.yaw == null) S.yaw = a.az;
+    else if (fresh && S.lastAz != null) { let d = a.az - S.lastAz; if (d > 180) d -= 360; if (d < -180) d += 360; S.yaw += d; }
+    S.lastAz = a.az; S.ar = { ...a, t: Date.now() }; S.haveSensor = true;
+    if (a.elev != null) S.elev = a.elev;
+    S.dist = { z: a.d, t: Date.now(), ar: true };
+  };
+  Plot.arFresh = arFresh;
   let listening = false;
   Plot.listen = () => { if (!listening) { window.addEventListener('deviceorientation', onOrient); listening = true; } };
 
@@ -83,8 +99,9 @@
     if (!S.on || S.phase !== 'ring' || !S.shots) return null;
     const t = turned(); if (t == null) return null;
     if (closed()) return false;
-    const d = S.plan.markerCm ? distNow() : null;
+    const d = (S.plan.markerCm || S.arMode) ? distNow() : null;
     if (d && Math.abs(d.z - ringNow().r) > tolR(ringNow().r)) return false; // fuera del radio de la vuelta
+    if (arFresh() && Math.abs(S.ar.facing) > 15) return false; // no está mirando al centro
     if (S.plan.tiers === 2 && S.elev != null && !inR(S.elev, S.sub === 'up' ? UP : LEVEL)) return false;
     const dd = shotDeg();
     return Math.abs(t) >= 0.85 * dd && Math.abs(t) <= 1.4 * dd && (!S.sign || Math.sign(t) === S.sign);
@@ -154,13 +171,15 @@
   const distNow = () => (S.dist && Date.now() - S.dist.t < 1500) ? S.dist : null;
   const tolR = (r) => Math.max(0.4, 0.04 * r);
   Plot.distLine = () => {
-    if (!S.on || !S.plan.markerCm) return null;
+    if (!S.on || !(S.plan.markerCm || S.arMode)) return null;
     const d = distNow();
-    if (!d) return { cls: 'warn', txt: 'Marcador del centro no visto: apunta al jalón.' };
+    if (!d) return { cls: 'warn', txt: S.arMode ? (S.arMsg || 'Seguimiento perdido') + (S.plan.markerCm ? '. Apunta al marcador del jalón.' : '. Muévete despacio apuntando a zonas con textura.') : 'Marcador del centro no visto: apunta al jalón.' };
     const target = S.phase === 'trans' ? S.plan.rings[S.ring + 1].r : ringNow().r, e = d.z - target;
     const txt = `Centro a ${fmt(d.z)} m (vuelta a ${fmt(target)} m)`;
     if (S.phase === 'trans') return { cls: Math.abs(e) <= tolR(target) ? 'ok' : 'warn', txt: Math.abs(e) <= tolR(target) ? `${txt}: has llegado.` : `${txt}: acércate ${fmt(e)} m.` };
-    if (Math.abs(e) <= tolR(target)) return { cls: 'ok', txt: `${txt} ✓` };
+    const look = d.ar && S.ar && Math.abs(S.ar.facing) > 12 ? ` · gira ${Math.round(Math.abs(S.ar.facing))}° a la ${S.ar.facing > 0 ? 'derecha' : 'izquierda'} para mirar al centro` : '';
+    if (Math.abs(e) <= tolR(target)) return { cls: look ? 'warn' : 'ok', txt: `${txt} ✓${look}` };
+    if (look) return { cls: 'bad', txt: (e > 0 ? `${txt}: acércate ${fmt(e)} m` : `${txt}: aléjate ${fmt(-e)} m`) + look };
     return { cls: 'bad', txt: e > 0 ? `${txt}: acércate ${fmt(e)} m.` : `${txt}: aléjate ${fmt(-e)} m.` };
   };
 
@@ -187,7 +206,8 @@
     const g = ringNow(); let th = null;
     if (S.phase === 'ring' && S.startYaw != null && S.yaw != null) th = Math.PI / 2 + dir * Math.abs(S.yaw - S.startYaw) * rad;
     else if (S.phase === 'ring' && !S.shots) th = Math.PI / 2;
-    if (th != null) { c.fillStyle = '#f0b429'; c.beginPath(); c.arc(m + g.r * k * Math.cos(th), m + g.r * k * Math.sin(th), 4.5 * dpr, 0, 7); c.fill(); }
+    const rr = arFresh() ? S.ar.d : g.r; // con ARCore, a la distancia real al centro
+    if (th != null) { c.fillStyle = '#f0b429'; c.beginPath(); c.arc(m + rr * k * Math.cos(th), m + rr * k * Math.sin(th), 4.5 * dpr, 0, 7); c.fill(); }
   };
 
   G.Plot = Plot;
