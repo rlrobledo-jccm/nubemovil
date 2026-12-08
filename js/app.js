@@ -428,7 +428,8 @@ $('#btn-run').onclick = async () => {
   p.markerCm = parseFloat($('#opt-marker').value) || null; p.f35 = parseFloat($('#opt-f35').value) || null; p.loop = $('#opt-loop').checked;
   await DB.put('projects', p);
   const q = { fast: { featDim: 960, denseDim: 480, nfeat: 2500 }, normal: { featDim: 1280, denseDim: 640, nfeat: 4000 }, high: { featDim: 1600, denseDim: 960, nfeat: 6000, maxDisp: 192 } }[$('#opt-quality').value];
-  const f35 = p.f35 || state.photos.find(x => x.meta.f35)?.meta.f35 || calibF35() || null;
+  const allCam = state.photos.every(x => x.meta.source === 'camera');
+  const f35 = p.f35 || state.photos.find(x => x.meta.f35)?.meta.f35 || (allCam ? learnedF35() : null) || null;
   const opts = { ...q, f35, markerSize: p.markerCm ? p.markerCm / 100 : null, loop: p.loop, dense: $('#opt-dense').checked };
   $('#proc-settings').hidden = true; $('#proc-run').hidden = false; $('#proc-log').textContent = ''; procStart = Date.now();
   let wake = null; try { wake = await navigator.wakeLock?.request('screen'); } catch (e) { /* opcional */ }
@@ -440,6 +441,12 @@ $('#btn-run').onclick = async () => {
   const n = res.pos.length / 3;
   await DB.put('results', { projectId: p.id, n, pos: res.posD, col: res.col, cams: res.cams, basis: res.basis, scaled: res.scaled, scaleInfo: res.scaleInfo, nReg: res.nReg, nPhotos: photos.length, upFromSensor: res.upFromSensor, gps: photos.map(x => x.meta.gps || null), log: $('#proc-log').textContent, created: Date.now() });
   p.hasCloud = true; await DB.put('projects', p);
+  // aprender la focal del vídeo de la cámara de la app con el ajuste de haces (si el levantamiento salió bien)
+  if (state.photos.every(x => x.meta.source === 'camera') && !p.f35 && res.K && res.nReg >= Math.max(8, 0.7 * photos.length)) {
+    const f35 = res.K.f * 43.27 / Math.hypot(res.K.w, res.K.h), prev = learnedF35();
+    const v = prev ? 0.5 * prev + 0.5 * f35 : f35;
+    if (v > 10 && v < 80) { localStorage.setItem('nubemovil.f35cam', v.toFixed(1)); showCalib(); }
+  }
   onProgress({ msg: `✅ ${n.toLocaleString('es-ES')} puntos · ${res.nReg}/${photos.length} fotos usadas` + (res.scaled ? ` · escala por marcador` : ' · sin escala (usa 📏 en el visor)'), t: (Date.now() - procStart) / 1000, frac: 1 });
   openViewer();
 };
@@ -578,17 +585,14 @@ $('#vw-scale-apply').onclick = async () => {
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 renderHome();
 
-// ---------- calibración de la focal (una sola vez por móvil) ----------
-// Las fotos de la cámara de la app no traen EXIF; se toma una foto con la cámara nativa y se guarda su focal eq. 35 mm.
-function calibF35() { const v = parseFloat(localStorage.getItem('nubemovil.f35')); return v > 0 ? v : null; }
+// ---------- focal de la cámara de la app (se aprende sola) ----------
+// El vídeo de la cámara no tiene la misma focal que las fotos de la cámara nativa (recorte/estabilización),
+// así que no sirve calibrar con una foto normal: se guarda la focal que estima el ajuste de haces en cada
+// levantamiento correcto y se usa como valor inicial en los siguientes.
+function learnedF35() { const v = parseFloat(localStorage.getItem('nubemovil.f35cam')); return v > 0 ? v : null; }
 function showCalib() {
-  const v = calibF35();
-  $('#calib-status').textContent = v ? `Cámara calibrada: focal ${v} mm eq. (se usa en todos los levantamientos salvo que pongas otra en opciones)` : 'Cámara sin calibrar: se supone 26 mm eq. Pulsa «Calibrar cámara» y haz una foto con la cámara del móvil.';
+  const v = learnedF35();
+  $('#calib-status').textContent = v ? `Focal de la cámara aprendida: ${v} mm eq. (se afina en cada levantamiento)` : 'La focal de la cámara se aprenderá sola en el primer levantamiento que salga bien.';
 }
-$('#file-calib').onchange = async (e) => {
-  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
-  const ex = await self.readExifFocal(f);
-  if (ex.f35 > 0) { localStorage.setItem('nubemovil.f35', String(ex.f35)); showCalib(); toast(`Focal guardada: ${ex.f35} mm eq.`, 4000); }
-  else toast(ex.focalMM ? `La foto trae focal real (${ex.focalMM.toFixed(2)} mm) pero no la equivalente 35 mm. Prueba con la cámara nativa sin zoom ni recorte.` : 'La foto no trae datos de focal (EXIF). Hazla con la cámara nativa del móvil, sin editar ni enviar por mensajería.', 6000);
-};
+localStorage.removeItem('nubemovil.f35'); // calibración antigua con foto nativa: no corresponde al vídeo
 showCalib();
