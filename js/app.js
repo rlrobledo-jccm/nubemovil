@@ -219,8 +219,11 @@ function autoExposure(st) {
   // cambios lentos y con histéresis; congelada mientras el disparo automático está a punto de disparar
   if (!expo.auto || !expo.ec || Date.now() - expo.lastAdj < 2500) return;
   if (auto.on && state.live && state.live.inliers >= 20 && st.clip < 0.15) return;
+  // Contraluz: si gran parte de la imagen está en sombra, se prioriza ver las sombras y se deja quemar la
+  // ventana o el cielo (antes se bajaba la exposición por los quemados y la escena quedaba casi negra).
   let d = 0;
-  if (st.clip > 0.05) d = st.clip > 0.15 ? -0.67 : -0.33;
+  if (st.dark > 0.35 && st.clip < 0.3) { if (expo.val < 1.5) d = +0.33; }
+  else if (st.clip > 0.05 && st.dark < 0.2) d = st.clip > 0.15 ? -0.67 : -0.33;
   else if (st.clip < 0.003 && st.mean < 85 && expo.val < 0) d = +0.33;
   if (d) { expo.lastAdj = Date.now(); setExpo(expo.val + d); }
 }
@@ -230,7 +233,7 @@ const still = { prev: null, diffs: [], since: 0, sharp: [], last: null };
 function frameStats() {
   const v = $('#video'); if (!state.stream || !v.videoWidth) return;
   const g = grabGray(v, v.videoWidth, v.videoHeight, 160), n = g.gray.length, w = g.w, h = g.h;
-  let clip = 0, sum = 0; for (let i = 0; i < n; i++) { const x = g.gray[i]; sum += x; if (x >= 250) clip++; }
+  let clip = 0, sum = 0, dark = 0; for (let i = 0; i < n; i++) { const x = g.gray[i]; sum += x; if (x >= 250) clip++; else if (x < 30) dark++; }
   let lap = 0, cnt = 0;
   for (let y = 1; y < h - 1; y += 2) for (let x = 1; x < w - 1; x += 2) { const i = y * w + x; const l = 4 * g.gray[i] - g.gray[i-1] - g.gray[i+1] - g.gray[i-w] - g.gray[i+w]; lap += l * l; cnt++; }
   const sharp = lap / cnt;
@@ -246,7 +249,7 @@ function frameStats() {
   const gyroOk = motion.rate == null || now - (motion.rateT || 0) > 1000 || motion.rate < 40;
   if (!(imgStill && gyroOk)) still.since = now;
   const maxSharp = Math.max(...still.sharp.map(x => x[1]));
-  const st = { clip: clip / n, mean: sum / n, sharp, sharpOk: sharp >= 0.6 * maxSharp, stillMs: now - still.since, diff };
+  const st = { clip: clip / n, dark: dark / n, mean: sum / n, sharp, sharpOk: sharp >= 0.6 * maxSharp, stillMs: now - still.since, diff };
   still.last = st;
   $('#clip-warn').hidden = st.clip < 0.06 || expo.auto && !!expo.ec;
   autoExposure(st);
@@ -398,7 +401,7 @@ async function shoot(force) {
   const r = state.live && state.photos.length ? state.live : null;
   const gpsNow = state.gps && Date.now() - state.gps.t < 10000 ? { ...state.gps } : null;
   const meta = { source: 'camera', gravity: gravityCam(), gps: gpsNow, overlap: r ? r.overlap : null, inliers: r ? r.inliers : null, parallax: r ? r.parallax : null, shift: r ? r.shift : null, f35: null };
-  meta.rotPrev = rotSinceShot(); meta.q = motion.q ? Array.from(motion.q) : null; motion.qShot = motion.q ? motion.q.slice() : null;
+  meta.rotPrev = rotSinceShot(); meta.q = motion.q ? Array.from(motion.q) : null; meta.expo = expo.ec ? expo.val : null; motion.qShot = motion.q ? motion.q.slice() : null;
   const rec = await addPhoto(blob, meta);
   $('#cap-count').textContent = state.photos.length;
   const url = URL.createObjectURL(rec.thumb); $('#ghost').src = url; $('#last-thumb').src = url;

@@ -2,7 +2,7 @@
 (function (G) {
   'use strict';
   const LA = G.LA, Geo = G.Geo, SfM = G.SfM, Dense = G.Dense;
-  const P = {}; P.VERSION = 'v15';
+  const P = {}; P.VERSION = 'v16';
 
   P.resizeRGBA = (src, w, h, maxDim) => {
     const s = Math.min(1, maxDim / Math.max(w, h));
@@ -200,7 +200,7 @@
         if (zs.length < 20) continue;
         const zr = [zs[Math.floor(zs.length * 0.02)] * 0.8, zs[Math.floor(zs.length * 0.98)] * 1.25];
         const r = Dense.pair(await getDense(i), await getDense(j), rec.cams[i], rec.cams[j], Kd, zr, { maxDisp: opts.maxDisp || 128 });
-        chunks.push(r.points);
+        chunks.push(r.points); if (opts.onChunk) opts.onChunk(i, j, r.points);
         log(`Mapa de profundidad ${q + 1}/${dpairs.length} (fotos ${i + 1}–${j + 1}): ${(r.points.length / 6) | 0} puntos`, 0.6 + 0.35 * (q + 1) / dpairs.length);
         await tick();
       }
