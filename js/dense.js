@@ -176,5 +176,17 @@
     return { pos: Float32Array.from(pos), col: Uint8Array.from(col.map(Math.round)) };
   };
 
+  // Consistencia entre mapas de profundidad: fracción de los puntos de cada mapa que caen en celdas
+  // (de tamaño cell) ocupadas también por algún otro mapa. Un mapa con la pose mal estimada queda desplazado
+  // respecto al resto y su acuerdo es bajo.
+  Dense.agreement = (chunks, cell, keep = null) => {
+    const inv = 1 / cell, owner = new Map(), keys = [];
+    chunks.forEach((pts, ci) => { const ks = new Set();
+      for (let i = 0; i < pts.length; i += 6) if (!keep || keep(pts[i], pts[i+1], pts[i+2])) ks.add(`${Math.floor(pts[i]*inv)},${Math.floor(pts[i+1]*inv)},${Math.floor(pts[i+2]*inv)}`);
+      for (const k of ks) { const o = owner.get(k); if (o === undefined) owner.set(k, ci); else if (o !== ci) owner.set(k, -1); }
+      keys.push(ks); });
+    return keys.map(ks => { if (ks.size < 50) return 1; let a = 0; for (const k of ks) if (owner.get(k) === -1) a++; return a / ks.size; });
+  };
+
   G.Dense = Dense;
 })(typeof self !== 'undefined' ? self : globalThis);

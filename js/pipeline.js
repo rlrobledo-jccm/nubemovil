@@ -2,7 +2,7 @@
 (function (G) {
   'use strict';
   const LA = G.LA, Geo = G.Geo, SfM = G.SfM, Dense = G.Dense;
-  const P = {}; P.VERSION = 'v17';
+  const P = {}; P.VERSION = 'v18';
 
   P.resizeRGBA = (src, w, h, maxDim) => {
     const s = Math.min(1, maxDim / Math.max(w, h));
@@ -193,16 +193,31 @@
       // profundidades por cámara desde los puntos dispersos
       const zsBy = rec.cams.map(() => []);
       for (const p of rec.points.values()) for (const [im] of rec.tracks[p.track]) if (rec.cams[im]) { const z = Geo.toCam(rec.cams[im].R, rec.cams[im].t, p.X)[2]; if (z > 0) zsBy[im].push(z); }
-      const chunks = [];
+      const chunks = [], chunkPairs = [];
       for (let q = 0; q < dpairs.length; q++) {
         const [i, j] = dpairs[q];
         const zs = zsBy[i].sort((a, b) => a - b);
         if (zs.length < 20) continue;
         const zr = [zs[Math.floor(zs.length * 0.02)] * 0.8, zs[Math.floor(zs.length * 0.98)] * 1.25];
         const r = Dense.pair(await getDense(i), await getDense(j), rec.cams[i], rec.cams[j], Kd, zr, { maxDisp: opts.maxDisp || 128 });
-        chunks.push(r.points); if (opts.onChunk) opts.onChunk(i, j, r.points);
+        chunks.push(r.points); chunkPairs.push([i, j]); if (opts.onChunk) opts.onChunk(i, j, r.points);
         log(`Mapa de profundidad ${q + 1}/${dpairs.length} (fotos ${i + 1}–${j + 1}): ${(r.points.length / 6) | 0} puntos`, 0.6 + 0.35 * (q + 1) / dpairs.length);
         await tick();
+      }
+      // descartar mapas de profundidad que no coinciden con los demás (pose dudosa → bloque desplazado)
+      if (chunks.length >= 4) {
+        // solo la zona de interés (a menos de 1,5× la profundidad mediana de alguna cámara): el fondo lejano lo ve un solo par
+        const Cs = rec.cams.filter(Boolean).map(c => Geo.center(c.R, c.t)), lim2 = (1.5 * medDepth) ** 2;
+        const near = (x, y, z) => { for (const c of Cs) { const dx = x - c[0], dy = y - c[1], dz = z - c[2]; if (dx*dx + dy*dy + dz*dz < lim2) return true; } return false; };
+        const ag = Dense.agreement(chunks, medDepth * 0.02, near), srt = ag.slice().sort((a, b) => a - b), med = srt[srt.length >> 1];
+        if (opts.onAgree) opts.onAgree(ag, chunkPairs);
+        // mapas con alguna foto situada con escala supuesta («paso medio»): se exige que coincidan casi tan bien como la mediana
+        const weak = (k) => rec.cams[chunkPairs[k][0]].weak || rec.cams[chunkPairs[k][1]].weak;
+        const bad = []; ag.forEach((a, k) => { if (a < Math.min(0.4, 0.5 * med) || (weak(k) && a < med - 0.05)) bad.push(k); });
+        if (bad.length && bad.length <= chunks.length / 2) {
+          log(`Descartados ${bad.length} mapa(s) de profundidad que no coinciden con el resto (fotos ${bad.map(k => `${chunkPairs[k][0] + 1}–${chunkPairs[k][1] + 1}`).join(', ')}): sus fotos quedaron mal situadas`);
+          for (const k of bad.sort((a, b) => b - a)) chunks.splice(k, 1);
+        }
       }
       const voxel = medDepth * (opts.voxelRel || 0.003);
       cloud = Dense.voxelFuse(chunks, voxel, dpairs.length >= 3 ? (opts.minVotes || 2) : 1);
