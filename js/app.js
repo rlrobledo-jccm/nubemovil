@@ -425,7 +425,7 @@ $('#btn-run').onclick = async () => {
   p.markerCm = parseFloat($('#opt-marker').value) || null; p.f35 = parseFloat($('#opt-f35').value) || null; p.loop = $('#opt-loop').checked;
   await DB.put('projects', p);
   const q = { fast: { featDim: 960, denseDim: 480, nfeat: 2500 }, normal: { featDim: 1280, denseDim: 640, nfeat: 4000 }, high: { featDim: 1600, denseDim: 960, nfeat: 6000, maxDisp: 192 } }[$('#opt-quality').value];
-  const f35 = p.f35 || state.photos.find(x => x.meta.f35)?.meta.f35 || null;
+  const f35 = p.f35 || state.photos.find(x => x.meta.f35)?.meta.f35 || calibF35() || null;
   const opts = { ...q, f35, markerSize: p.markerCm ? p.markerCm / 100 : null, loop: p.loop, dense: $('#opt-dense').checked };
   $('#proc-settings').hidden = true; $('#proc-run').hidden = false; $('#proc-log').textContent = ''; procStart = Date.now();
   let wake = null; try { wake = await navigator.wakeLock?.request('screen'); } catch (e) { /* opcional */ }
@@ -574,3 +574,18 @@ $('#vw-scale-apply').onclick = async () => {
 // ---------- arranque ----------
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
 renderHome();
+
+// ---------- calibración de la focal (una sola vez por móvil) ----------
+// Las fotos de la cámara de la app no traen EXIF; se toma una foto con la cámara nativa y se guarda su focal eq. 35 mm.
+function calibF35() { const v = parseFloat(localStorage.getItem('nubemovil.f35')); return v > 0 ? v : null; }
+function showCalib() {
+  const v = calibF35();
+  $('#calib-status').textContent = v ? `Cámara calibrada: focal ${v} mm eq. (se usa en todos los levantamientos salvo que pongas otra en opciones)` : 'Cámara sin calibrar: se supone 26 mm eq. Pulsa «Calibrar cámara» y haz una foto con la cámara del móvil.';
+}
+$('#file-calib').onchange = async (e) => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f) return;
+  const ex = await self.readExifFocal(f);
+  if (ex.f35 > 0) { localStorage.setItem('nubemovil.f35', String(ex.f35)); showCalib(); toast(`Focal guardada: ${ex.f35} mm eq.`, 4000); }
+  else toast(ex.focalMM ? `La foto trae focal real (${ex.focalMM.toFixed(2)} mm) pero no la equivalente 35 mm. Prueba con la cámara nativa sin zoom ni recorte.` : 'La foto no trae datos de focal (EXIF). Hazla con la cámara nativa del móvil, sin editar ni enviar por mensajería.', 6000);
+};
+showCalib();

@@ -24,6 +24,10 @@
     <a href="markers.html" class="btn ghost">🖨️ Imprimir marcadores de escala</a>
     <button id="btn-help" class="ghost">❓ Cómo capturar</button>
   </div>
+  <div class="row small">
+    <label class="btn ghost" id="lbl-calib">📐 Calibrar cámara<input id="file-calib" type="file" accept="image/jpeg" capture="environment" hidden></label>
+  </div>
+  <p class="foot" id="calib-status"></p>
   <p class="foot" id="engine-status">Cargando motor de cálculo…</p>
 </section>
 
@@ -80,7 +84,7 @@
         <option value="high">Alta (lenta)</option>
       </select></label>
     <label>Lado del marcador impreso (cm, parte negra) <input id="opt-marker" type="number" inputmode="decimal" step="0.1" min="0" placeholder="vacío = sin marcador"></label>
-    <label>Focal equivalente 35 mm <input id="opt-f35" type="number" inputmode="decimal" step="0.5" min="10" max="200" placeholder="auto (EXIF o 26)"></label>
+    <label>Focal equivalente 35 mm <input id="opt-f35" type="number" inputmode="decimal" step="0.5" min="10" max="200" placeholder="auto (calibrada, EXIF o 26)"></label>
     <label class="check"><input id="opt-loop" type="checkbox"> Recorrido cerrado (la última foto vuelve a ver la primera)</label>
     <label class="check"><input id="opt-dense" type="checkbox" checked> Nube densa (si no, solo puntos dispersos)</label>
     <button id="btn-run" class="primary">Empezar</button>
