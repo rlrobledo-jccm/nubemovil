@@ -50,7 +50,7 @@ async function renderHome() {
   for (const p of ps) {
     const li = document.createElement('li');
     li.innerHTML = `<span><b></b><br><small>${fmtDate(p.created)} · ${p.nPhotos || 0} fotos${p.hasCloud ? ' · nube ✓' : ''}</small></span><span>›</span>`;
-    li.querySelector('b').textContent = p.name;
+    li.querySelector('b').textContent = (p.plot ? '🎯 ' : '') + p.name;
     li.onclick = () => openProject(p.id);
     list.appendChild(li);
   }
@@ -59,6 +59,12 @@ $('#btn-new').onclick = async () => {
   const name = `Levantamiento ${new Date().toLocaleDateString('es-ES')} ${new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}`;
   const id = await DB.put('projects', { name, created: Date.now(), nPhotos: 0 });
   await openProject(id);
+};
+// Parcela de campo: levantamiento nuevo con el modo parcela circular; al activarlo se abre la cámara
+$('#btn-new-plot').onclick = async () => {
+  const name = `Parcela ${new Date().toLocaleDateString('es-ES')} ${new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}`;
+  const id = await DB.put('projects', { name, created: Date.now(), nPhotos: 0 });
+  await openProject(id); state.plotNew = true; $('#btn-plot').onclick();
 };
 $('#btn-help').onclick = () => $('#help').showModal();
 
@@ -625,11 +631,12 @@ $('#btn-plot').onclick = () => {
 };
 ['#pl-r', '#pl-d', '#pl-q'].forEach(id => $(id).addEventListener('input', renderPlotPlan));
 $('#plot-dlg').addEventListener('close', async () => {
-  const v = $('#plot-dlg').returnValue;
+  const v = $('#plot-dlg').returnValue; if (v !== 'on') state.plotNew = false;
   if (v === 'on') { state.project.plot = { plan: renderPlotPlan(), state: null };
     if (state.photos.length) toast('El levantamiento ya tiene fotos: la guía de parcela empieza a contar desde la próxima.', 4500); }
   else if (v === 'off') delete state.project.plot; else return;
   await DB.put('projects', state.project); plotStatus();
+  if (v === 'on' && state.plotNew) { state.plotNew = false; $('#btn-capture').onclick(); }
 });
 function plotCaptureStart() {
   const pl = state.project.plot;

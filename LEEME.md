@@ -162,7 +162,7 @@ En campo real (corteza menos texturada, viento, oclusiones y luz) hay que contar
 
 ### Modo parcela circular
 
-En el levantamiento pulsa **🎯 Parcela circular** y escribe el radio de la parcela, el diámetro mínimo de tronco que te interesa y la calidad con la que vas a procesar. La app calcula:
+En la pantalla de inicio pulsa **🎯 Nueva parcela de campo**: se crea un levantamiento nuevo, se abre la configuración de la parcela y, al pulsar «Activar en la cámara», se abre la cámara con la guía. En un levantamiento ya creado también puedes pulsar **🎯 Parcela circular**. En la configuración escribes el radio de la parcela, el diámetro mínimo de tronco que te interesa y la calidad con la que vas a procesar. La app calcula:
 
 - **Vueltas concéntricas, todas mirando al centro.** La primera va a R + 2 m, por fuera del borde, porque los troncos a menos de 2 m de la cámara salen mal. Si el centro queda más lejos que la profundidad útil, se añaden vueltas interiores.
 - **Fotos por vuelta y paso.** Como máximo hay 0,6 m y 8° entre fotos, con un mínimo de 45 fotos por vuelta.
