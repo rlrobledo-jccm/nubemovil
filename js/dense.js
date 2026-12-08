@@ -146,7 +146,7 @@
     const RrT = LA.t3(Rr), out = [];
     const step = opts.step || 1;
     for (let y = 0; y < h; y += step) for (let x = 0; x < w; x += step) {
-      const d = disp[y * w + x]; if (!(d > 0.5)) continue;
+      const d = disp[y * w + x]; if (!(d >= (opts.minDispPx || 6))) continue; // disparidad pequeña = profundidad muy imprecisa (estelas)
       const Z = K.f * B / d; if (Z < zmin * 0.7 || Z > zmax * 1.4) continue;
       const pr = [(x - cxn) * Z / K.f, (y - cyn) * Z / K.f, Z];
       const pc = LA.mv3(RrT, pr);                                        // cam_i
@@ -158,15 +158,20 @@
   };
 
   // Fusión por rejilla de vóxeles
-  Dense.voxelFuse = (chunks, voxel, minVotes = 1) => {
-    const map = new Map(), inv = 1 / voxel;
-    for (const pts of chunks) for (let i = 0; i < pts.length; i += 6) {
+  Dense.voxelFuse = (chunks, voxel, minVotes = 1, coarse = 4) => {
+    // minVotes = nº de mapas de profundidad DISTINTOS que deben coincidir (consistencia multivista), medido en
+    // celdas gruesas (coarse × vóxel) para tolerar el ruido. Un par con la profundidad mal estimada no tiene
+    // apoyo de los demás y se descarta (bloques desplazados, estelas). La nube se guarda a resolución fina.
+    const map = new Map(), votes = new Map(), inv = 1 / voxel, invC = inv / coarse;
+    chunks.forEach((pts, ci) => { for (let i = 0; i < pts.length; i += 6) {
       const key = `${Math.floor(pts[i]*inv)},${Math.floor(pts[i+1]*inv)},${Math.floor(pts[i+2]*inv)}`;
-      let a = map.get(key); if (!a) { a = [0,0,0,0,0,0,0]; map.set(key, a); }
+      let a = map.get(key); if (!a) { a = [0,0,0,0,0,0,0, `${Math.floor(pts[i]*invC)},${Math.floor(pts[i+1]*invC)},${Math.floor(pts[i+2]*invC)}`]; map.set(key, a); }
       for (let c = 0; c < 6; c++) a[c] += pts[i + c]; a[6]++;
-    }
+      let v = votes.get(a[7]); if (!v) { v = [-1, 0]; votes.set(a[7], v); }
+      if (v[0] !== ci) { v[0] = ci; v[1]++; }
+    } });
     const pos = [], col = [];
-    for (const a of map.values()) { if (a[6] < minVotes) continue; const n = a[6];
+    for (const a of map.values()) { if (votes.get(a[7])[1] < minVotes || (minVotes > 1 && a[6] < 2)) continue; const n = a[6];
       pos.push(a[0]/n, a[1]/n, a[2]/n); col.push(a[3]/n, a[4]/n, a[5]/n); }
     return { pos: Float32Array.from(pos), col: Uint8Array.from(col.map(Math.round)) };
   };
