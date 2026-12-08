@@ -3,7 +3,6 @@
 La app nativa es la misma app web empaquetada con Capacitor, con estos añadidos:
 
 - **Cálculo en segundo plano.** Al pulsar «Calcular» arranca un servicio en primer plano con una notificación de progreso. Puedes apagar la pantalla o cambiar de app y el cálculo sigue. Al terminar, si no estás en la app, llega el aviso «Nube de puntos lista».
-- **Focal real de la cámara.** Se lee de Android (Camera2: focal y tamaño del sensor, o la calibración del fabricante si existe) y se usa en lugar de los 26 mm por defecto. «Calibrar cámara» sigue funcionando y tiene prioridad.
 - **Exportar.** Los PLY/LAS se guardan en `Descargas/NubeMovil`. «Exportar fotos» abre el menú de compartir de Android.
 
 ## Parcela circular con ARCore

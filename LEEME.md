@@ -131,9 +131,9 @@ En monte abierto casi todo es hierba, copas y cielo, que dan pocos puntos fiable
 
 Detalles técnicos: la verificación de pares usa el solver mínimo de 5 puntos (`js/fivept.js`) con RANSAC y refinamiento no lineal, que conecta pares con pocas coincidencias que el 8 puntos descartaba. Si dos fotos consecutivas están verificadas pero no comparten puntos ya triangulados, se encadenan suponiendo un paso como el de las fotos vecinas.
 
-## Calibrar la cámara (una sola vez)
+## Focal de la cámara (se aprende sola)
 
-Las fotos de la cámara de la app no llevan EXIF, así que sin calibrar se supone una focal de 26 mm eq. En la pantalla de inicio, «📐 Calibrar cámara» abre la cámara nativa del móvil: haz una foto sin zoom y la app lee su focal equivalente 35 mm y la guarda en el móvil. Se usa como valor inicial en todos los levantamientos (el ajuste de haces la afina después). Si escribes una focal en las opciones de un levantamiento, esa manda.
+Las fotos de la cámara de la app salen del vídeo, que no tiene la misma focal que las fotos de la cámara nativa (el móvil recorta y estabiliza el vídeo), así que una foto nativa no sirve para calibrar. La app guarda la focal que estima el ajuste de haces en cada levantamiento que sale bien y la usa como valor inicial en los siguientes. Si escribes una focal en las opciones de un levantamiento, esa manda.
 
 ## Parcela circular: alcance y guía de tomas
 

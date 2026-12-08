@@ -22,12 +22,10 @@
   };
   N.fin = (texto, ok = true) => { enMarcha = false; return llamar('terminarProceso', { texto: texto || '', ok }).catch(() => {}); };
 
-  // ---- focal real de la cámara trasera (eq. 35 mm, misma convención diagonal que pipeline.js) ----
-  N.listo = llamar('camara').then((r) => {
-    N.camara = r; N.f35 = r && r.f35 > 0 ? r.f35 : null;
-    if (N.f35) dispatchEvent(new CustomEvent('nativo-camara', { detail: r }));
-    return r;
-  }).catch((e) => { console.warn('Focal de la cámara no disponible', e); return null; });
+  // ---- datos de la cámara trasera (Camera2), solo informativos ----
+  // Ojo: es la focal de las fotos fijas; el vídeo de la web va recortado, así que NO sirve para las fotos de la
+  // cámara web (la focal de esas se aprende del ajuste). Las fotos de ARCore llevan su propia focal exacta.
+  N.listo = llamar('camara').then((r) => { N.camara = r; return r; }).catch((e) => { console.warn('Focal de la cámara no disponible', e); return null; });
 
   // ---- ARCore: posición del móvil respecto al centro de la parcela ----
   // La cámara la tiene ARCore y se pinta detrás de la página (que se vuelve transparente).
