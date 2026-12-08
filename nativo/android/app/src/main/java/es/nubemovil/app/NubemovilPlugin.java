@@ -26,6 +26,15 @@ import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
 import com.getcapacitor.PluginMethod;
 import com.getcapacitor.annotation.CapacitorPlugin;
+import com.getcapacitor.annotation.Permission;
+import com.getcapacitor.annotation.PermissionCallback;
+import com.getcapacitor.PermissionState;
+import android.graphics.Color;
+import android.view.ViewGroup;
+import android.webkit.WebView;
+import com.google.ar.core.ArCoreApk;
+import com.google.ar.core.Session;
+import com.google.ar.core.exceptions.UnavailableException;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -35,7 +44,7 @@ import java.util.HashMap;
 import java.util.Map;
 
 /** Puente entre la app web y Android: servicio en segundo plano, focal real de la cámara y guardado de ficheros. */
-@CapacitorPlugin(name = "Nubemovil")
+@CapacitorPlugin(name = "Nubemovil", permissions = { @Permission(alias = "camara", strings = { Manifest.permission.CAMERA }) })
 public class NubemovilPlugin extends Plugin {
 
     private boolean enPrimerPlano = true;
@@ -43,10 +52,111 @@ public class NubemovilPlugin extends Plugin {
     private final Map<String, String> tipos = new HashMap<>();
 
     @Override
-    protected void handleOnResume() { enPrimerPlano = true; }
+    protected void handleOnResume() {
+        enPrimerPlano = true;
+        if (ar != null) {
+            try { ar.session.resume(); ar.vista.onResume(); } catch (Exception e) { /* se verá como seguimiento parado */ }
+        }
+    }
 
     @Override
-    protected void handleOnPause() { enPrimerPlano = false; }
+    protected void handleOnPause() {
+        enPrimerPlano = false;
+        if (ar != null) { ar.vista.onPause(); ar.session.pause(); }
+    }
+
+    // ---------- ARCore: posición del móvil respecto al centro de la parcela ----------
+
+    private ArCamara ar;
+    private boolean instalacionPedida = false;
+
+    @PluginMethod
+    public void arDisponible(PluginCall call) {
+        ArCoreApk.Availability a = ArCoreApk.getInstance().checkAvailability(getContext());
+        JSObject r = new JSObject();
+        r.put("estado", a.name());
+        r.put("soportado", a.isSupported());
+        r.put("transitorio", a.isTransient());
+        call.resolve(r);
+    }
+
+    @PluginMethod
+    public void arIniciar(PluginCall call) {
+        if (getPermissionState("camara") != PermissionState.GRANTED) { requestPermissionForAlias("camara", call, "permisoCamaraAr"); return; }
+        iniciarAr(call);
+    }
+
+    @PermissionCallback
+    private void permisoCamaraAr(PluginCall call) {
+        if (getPermissionState("camara") == PermissionState.GRANTED) iniciarAr(call);
+        else call.reject("Sin permiso de cámara");
+    }
+
+    private void iniciarAr(PluginCall call) {
+        getActivity().runOnUiThread(() -> {
+            try {
+                if (ar == null) {
+                    ArCoreApk.InstallStatus st = ArCoreApk.getInstance().requestInstall(getActivity(), !instalacionPedida);
+                    if (st == ArCoreApk.InstallStatus.INSTALL_REQUESTED) {
+                        instalacionPedida = true;
+                        JSObject r = new JSObject(); r.put("estado", "instalando"); call.resolve(r); return;
+                    }
+                    Session s = ArCamara.crearSesion(getActivity());
+                    ar = new ArCamara(getActivity(), s);
+                    WebView wv = getBridge().getWebView();
+                    ((ViewGroup) wv.getParent()).addView(ar.vista, 0, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                    wv.setBackgroundColor(Color.TRANSPARENT);
+                    s.resume();
+                }
+                JSObject r = new JSObject(); r.put("estado", "ok"); r.put("res", ar.resolucion()); call.resolve(r);
+            } catch (UnavailableException e) {
+                pararAr();
+                call.reject("ARCore no está disponible en este móvil (" + e.getClass().getSimpleName() + ")");
+            } catch (Exception e) {
+                pararAr();
+                call.reject("No se pudo iniciar ARCore: " + e.getMessage());
+            }
+        });
+    }
+
+    @PluginMethod
+    public void arParar(PluginCall call) {
+        getActivity().runOnUiThread(() -> { pararAr(); call.resolve(); });
+    }
+
+    private void pararAr() {
+        if (ar == null) return;
+        ArCamara a = ar; ar = null;
+        try { a.vista.onPause(); } catch (Exception e) { /* */ }
+        try { a.session.pause(); } catch (Exception e) { /* */ }
+        ViewGroup padre = (ViewGroup) a.vista.getParent();
+        if (padre != null) padre.removeView(a.vista);
+        a.cerrar();
+        try { a.session.close(); } catch (Exception e) { /* */ }
+        getBridge().getWebView().setBackgroundColor(Color.WHITE);
+    }
+
+    @PluginMethod
+    public void arEstado(PluginCall call) {
+        if (ar == null) { call.reject("ARCore parado"); return; }
+        call.resolve(ar.estado());
+    }
+
+    private ArCamara.Respuesta resp(PluginCall call) {
+        return new ArCamara.Respuesta() {
+            public void ok(JSObject r) { call.resolve(r); }
+            public void error(String m) { call.reject(m); }
+        };
+    }
+
+    @PluginMethod
+    public void arCentro(PluginCall call) { if (ar == null) call.reject("ARCore parado"); else ar.marcarCentro(resp(call)); }
+
+    @PluginMethod
+    public void arFoto(PluginCall call) { if (ar == null) call.reject("ARCore parado"); else ar.foto(resp(call)); }
+
+    @PluginMethod
+    public void arGris(PluginCall call) { if (ar == null) call.reject("ARCore parado"); else ar.gris(resp(call)); }
 
     // ---------- cálculo en segundo plano ----------
 

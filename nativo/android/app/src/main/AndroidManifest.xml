@@ -34,6 +34,9 @@
                 android:value="Cálculo local de una nube de puntos 3D a partir de fotos, iniciado por el usuario" />
         </service>
 
+        <!-- ARCore opcional: si el móvil no lo admite, el modo parcela usa el giroscopio y el marcador -->
+        <meta-data android:name="com.google.ar.core" android:value="optional" />
+
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="${applicationId}.fileprovider"
@@ -59,5 +62,6 @@
     <uses-permission android:name="android.permission.WRITE_EXTERNAL_STORAGE" android:maxSdkVersion="28" />
 
     <uses-feature android:name="android.hardware.camera" android:required="false" />
+    <uses-feature android:name="android.hardware.camera.ar" android:required="false" />
     <uses-feature android:name="android.hardware.location.gps" android:required="false" />
 </manifest>
