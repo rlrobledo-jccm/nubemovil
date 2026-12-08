@@ -224,7 +224,7 @@
         const newCams = cams.map((c, i) => {
           if (!c) return c; const ci = camIdx.get(i); if (ci === undefined) return c;
           const w = [dc[ci*6], dc[ci*6+1], dc[ci*6+2]], dt = [dc[ci*6+3], dc[ci*6+4], dc[ci*6+5]];
-          return { R: LA.mul3(LA.expSO3(w), c.R), t: LA.add(c.t, dt) };
+          return { ...c, R: LA.mul3(LA.expSO3(w), c.R), t: LA.add(c.t, dt) };
         });
         const newF = optF ? f + dc[fI] : f;
         const newPts = ptsX.map((X, pk) => {
@@ -389,7 +389,7 @@
         }
       }
       if (!pose) break;
-      cams[best] = { R: pose.R, t: pose.t }; order.push(best);
+      cams[best] = { R: pose.R, t: pose.t, weak: !!(pose.n === 0 && how.includes('paso medio')) }; order.push(best);
       const nNew = triangulateNew();
       const nr = order.length;
       // BA global en hitos (3,5,8,12,18,27,...) y local en el resto -> escala a cientos de fotos
@@ -419,6 +419,6 @@
     return res;
   };
 
-  SfM.VERSION = 'v17';
+  SfM.VERSION = 'v19';
   G.SfM = SfM;
 })(typeof self !== 'undefined' ? self : globalThis);

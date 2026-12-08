@@ -77,7 +77,7 @@ self.onmessage = async (ev) => {
   const msg = ev.data;
   try {
     const cv = await ready;
-    if (msg.type === 'init') { self.postMessage({ type: 'ready' }); return; }
+    if (msg.type === 'init') { self.postMessage({ type: 'ready', version: Pipeline.VERSION, parts: [Geo.VERSION, SfM.VERSION, Geo.V5] }); return; }
     if (msg.type === 'live-ref') {
       liveRef = msg.gray ? { f: SfM.extractFeatures(cv, Pipeline.enhance(cv, msg.gray, msg.w, msg.h, LIVE_CLIP, 4), msg.w, msg.h, 1500), w: msg.w, h: msg.h } : null;
       self.postMessage({ type: 'live-ref-ok', id: msg.id }); return;

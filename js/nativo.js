@@ -25,6 +25,12 @@
   // ---- datos de la cámara trasera (Camera2), solo informativos ----
   // Ojo: es la focal de las fotos fijas; el vídeo de la web va recortado, así que NO sirve para las fotos de la
   // cámara web (la focal de esas se aprende del ajuste). Las fotos de ARCore llevan su propia focal exacta.
+  // versión del APK (número de compilación), para mostrarla junto a la de la app en el inicio
+  N.apk = null;
+  llamar('version').then((r) => {
+    N.apk = r.version; const el = document.getElementById('app-version');
+    if (el && el.textContent.includes('motor') && !el.textContent.includes('APK')) el.textContent += ` · APK ${N.apk}`;
+  }).catch(() => {});
   N.listo = llamar('camara').then((r) => { N.camara = r; return r; }).catch((e) => { console.warn('Focal de la cámara no disponible', e); return null; });
 
   // ---- ARCore: posición del móvil respecto al centro de la parcela ----
