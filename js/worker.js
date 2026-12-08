@@ -97,7 +97,7 @@ self.onmessage = async (ev) => {
       const oc = Pipeline.orient(res);
       const pos32 = new Float32Array(oc.pos);
       self.postMessage({ type: 'done', pos: pos32, col: oc.col, posD: oc.pos, cams: res.cams, basis: oc.basis, nReg: res.nReg, scaled: res.scaled,
-        scaleInfo: res.scaleInfo ? { scale: res.scaleInfo.scale, n: res.scaleInfo.markers.length, spread: res.scaleInfo.spread } : null,
+        scaleInfo: res.scaleInfo ? { scale: res.scaleInfo.scale, n: res.scaleInfo.n || res.scaleInfo.markers.length, spread: res.scaleInfo.spread, source: res.scaleInfo.source || 'marcador', rms: res.scaleInfo.rms } : null, arFrame: !!res.arFrame,
         upFromSensor: res.upFromSensor, K: res.K }, [pos32.buffer]);
       return;
     }

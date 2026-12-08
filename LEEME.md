@@ -22,7 +22,7 @@ Web app instalable (PWA) que **captura una secuencia de fotos con solape y gener
    - **Escala:** si hay marcadores ArUco impresos de lado conocido, se detectan en todas las fotos, se triangulan sus esquinas y se fija la escala en metros.
    - **Vertical:** la nube se exporta con Z hacia arriba, según la gravedad medida al disparar. En fotos importadas se usa la vertical media de las cámaras.
 4. **Visor 3D** (táctil): tamaño de punto, posiciones de cámara y **escala manual con dos puntos**. Tocas dos puntos de la nube y escribes la distancia real entre ellos.
-5. **Exportar** en **PLY** binario (doble precisión, RGB) y en **LAS 1.2** (formato de punto 2, RGB, resolución de 0,1 mm), listos para CloudCompare, QGIS, LAStools, etc. El origen es la primera foto, Z apunta arriba y las unidades son metros si hay escala.
+5. **Exportar** en **PLY** binario (doble precisión, RGB) y en **LAS 1.2** (formato de punto 2, RGB, resolución de 0,1 mm), listos para CloudCompare, QGIS, LAStools, etc. El origen es la primera foto, Z apunta arriba y las unidades son metros si hay escala. En la app Android con ARCore (modo parcela) la escala sale de las posiciones de ARCore y el origen es el centro marcado junto al jalón. El botón **🌲 LAS inventario** exporta además con el suelo limpio para programas que sacan el MDT del punto más bajo (LTM); ver «Exportar para LTM».
 
 ## Cómo capturar para que la nube salga con poca distorsión
 
@@ -208,3 +208,11 @@ En la prueba sintética, con un marcador de 20 cm, el error fue del 1 al 3 % has
 - Al procesar, marca «recorrido cerrado».
 
 **Limitación:** el cierre de bucle solo empareja la última foto con la primera. Empieza todas las vueltas en el mismo rumbo (por ejemplo, desde el sur del centro), así la última foto de la vuelta interior mira en la misma dirección que la primera foto del levantamiento.
+
+## Exportar para LTM (inventario con nube de puntos)
+
+LTM lee LAS/PLY con X, Y, Z en metros y Z arriba, y saca el modelo del terreno del **punto más bajo de cada celda de 0,5 m**. Con la fotogrametría del móvil el suelo trae unos ±3 cm de ruido, así que ese mínimo queda 5–10 cm por debajo del suelo real. **🌲 LAS inventario** ajusta un plano local (celdas de 25 cm) a la franja del suelo, quita los puntos que quedan por debajo y lleva al plano los que están dentro del ruido. Troncos y matorral no se tocan. En la parcela simulada (pruebas/run_parcela_ar.js) el error del MDT de LTM baja de −10 cm a −1 cm dentro de la parcela.
+
+Exige la nube en metros: marcador, ARCore, 📏 o UTM por GPS.
+
+Límite conocido: el contorno de los troncos tiene unos 5 cm de dispersión (error de las poses de unos 3 cm y ruido de profundidad), y LTM solo acepta un círculo con un error medio de 8 mm (o el 12 % del radio). Con sus umbrales por defecto detecta pocos troncos; con tolerancias de 3–4 cm los detecta todos dentro de la parcela.

@@ -433,7 +433,9 @@ let procStart = 0;
 $('#btn-process').onclick = () => {
   if (state.photos.length < 3) { toast('Necesitas al menos 3 fotos.'); return; }
   const p = state.project;
-  $('#opt-marker').value = p.markerCm || ''; $('#opt-f35').value = p.f35 || ''; $('#opt-loop').checked = !!p.loop;
+  // modo parcela sin ARCore: el marcador del jalón sirve también para la escala de la nube
+  const plotMarker = p.plot && p.plot.plan.markerCm && !state.photos.some(x => x.meta.ar && x.meta.ar.pos) ? p.plot.plan.markerCm : '';
+  $('#opt-marker').value = p.markerCm || plotMarker; $('#opt-f35').value = p.f35 || ''; $('#opt-loop').checked = !!p.loop;
   $('#proc-settings').hidden = false; $('#proc-run').hidden = true; go('process');
 };
 function onProgress(m) {
@@ -453,15 +455,15 @@ $('#btn-run').onclick = async () => {
   let wake = null; try { wake = await navigator.wakeLock?.request('screen'); } catch (e) { /* opcional */ }
   await self.Nativo?.inicio?.();  // app Android: servicio en primer plano, el cálculo sigue con la pantalla apagada
   const photos = await DB.photos(p.id);
-  const res = await ask({ type: 'process', blobs: photos.map(x => x.blob), metas: photos.map(x => ({ gravity: x.meta.gravity, f35: x.meta.f35 })), opts });
+  const res = await ask({ type: 'process', blobs: photos.map(x => x.blob), metas: photos.map(x => ({ gravity: x.meta.gravity, f35: x.meta.f35, ar: x.meta.ar || null })), opts });
   try { wake && wake.release(); } catch (e) { /* */ }
   p.lastLog = $('#proc-log').textContent; await DB.put('projects', p);
   self.Nativo?.fin?.(res.type === 'error' ? res.message : `${(res.pos.length / 3).toLocaleString('es-ES')} puntos · ${res.nReg}/${photos.length} fotos usadas`, res.type !== 'error');
   if (res.type === 'error') { p.lastLog += '\n❌ ' + res.message; await DB.put('projects', p); onProgress({ msg: '❌ ' + res.message, t: (Date.now() - procStart) / 1000 }); toast(res.message, 6000); return; }
   const n = res.pos.length / 3;
-  await DB.put('results', { projectId: p.id, n, pos: res.posD, col: res.col, cams: res.cams, basis: res.basis, scaled: res.scaled, scaleInfo: res.scaleInfo, nReg: res.nReg, nPhotos: photos.length, upFromSensor: res.upFromSensor, gps: photos.map(x => x.meta.gps || null), log: $('#proc-log').textContent, created: Date.now() });
+  await DB.put('results', { projectId: p.id, n, pos: res.posD, col: res.col, cams: res.cams, basis: res.basis, scaled: res.scaled, scaleInfo: res.scaleInfo, arFrame: res.arFrame, nReg: res.nReg, nPhotos: photos.length, upFromSensor: res.upFromSensor, gps: photos.map(x => x.meta.gps || null), log: $('#proc-log').textContent, created: Date.now() });
   p.hasCloud = true; await DB.put('projects', p);
-  onProgress({ msg: `✅ ${n.toLocaleString('es-ES')} puntos · ${res.nReg}/${photos.length} fotos usadas` + (res.scaled ? ` · escala por marcador` : ' · sin escala (usa 📏 en el visor)'), t: (Date.now() - procStart) / 1000, frac: 1 });
+  onProgress({ msg: `✅ ${n.toLocaleString('es-ES')} puntos · ${res.nReg}/${photos.length} fotos usadas` + (res.scaled ? (res.scaleInfo && res.scaleInfo.source === 'arcore' ? ' · escala por ARCore' : ' · escala por marcador') : ' · sin escala (usa 📏 en el visor)'), t: (Date.now() - procStart) / 1000, frac: 1 });
   openViewer();
 };
 
@@ -527,7 +529,7 @@ function updateInfo() {
   V.geo = Pipeline.georef(r, r.gps);
   if (V.useGeo == null) V.useGeo = !!V.geo && V.geo.reliable;
   $('#vw-geo').hidden = !V.geo; $('#vw-geo').textContent = V.useGeo ? '🌍 UTM' : '📐 local';
-  let t = `${r.n.toLocaleString('es-ES')} puntos · ${r.nReg}/${r.nPhotos} fotos · ` + (r.scaled ? 'metros, Z arriba' : (V.geo && V.geo.scaleFromGPS && V.geo.reliable ? 'escala por GPS' : 'sin escala real (usa 📏)'));
+  let t = `${r.n.toLocaleString('es-ES')} puntos · ${r.nReg}/${r.nPhotos} fotos · ` + (r.scaled ? 'metros, Z arriba' + (r.scaleInfo && r.scaleInfo.source === 'arcore' ? ' (escala ARCore)' : '') + (r.arFrame ? ', origen en el centro de la parcela' : '') : (V.geo && V.geo.scaleFromGPS && V.geo.reliable ? 'escala por GPS' : 'sin escala real (usa 📏)'));
   if (V.geo) { const g = V.geo;
     if (!g.reliable) t += ` · GPS: recorrido demasiado corto (${g.extent.toFixed(1)} m) para orientar${g.gpsScaleRejected ? ' o escalar' : ''} la nube con el GPS; exporta en local y usa marcadores o 📏`;
     else t += ` · ${g.datum} UTM ${g.zone}N (EPSG:${g.epsg}): posición ±${g.posErr.toFixed(1)} m, rumbo ±${g.yawErrDeg.toFixed(0)}°` + (g.scaleFromGPS ? `, escala ±${(100 * g.scaleErr).toFixed(0)} %` : '') + (g.hasAlt ? '' : ', sin altitud'); }
@@ -551,6 +553,14 @@ $('#vw-cams').onclick = () => { V.showCams = !V.showCams; if (V.camsObj) V.camsO
 const exportName = (ext, tag) => `${safeName(state.project.name)}${V.res.scaled || (V.useGeo && V.geo) ? '_m' : ''}${tag}.${ext}`;
 $('#vw-ply').onclick = () => { const e = exportCloud(); download(Pipeline.toPLYoriented(e.oc, e.epsg ? `EPSG:${e.epsg} metros` : (V.res.scaled ? 'unidades metros, Z arriba' : 'sin escala, Z arriba')), exportName('ply', e.tag)); };
 $('#vw-las').onclick = () => { const e = exportCloud(); download(Pipeline.toLAS(e.oc, { epsg: e.epsg }), exportName('las', e.tag)); };
+// LAS para inventario (LTM y similares): metros, Z arriba y suelo limpio (sin el ruido que queda por debajo del suelo,
+// que hundiría un MDT hecho con el punto más bajo de cada celda)
+$('#vw-ltm').onclick = () => {
+  if (!V.res.scaled && !(V.useGeo && V.geo)) { toast('La nube no está en metros: fija la escala (marcador, ARCore o 📏) antes de exportar para inventario.', 6000); return; }
+  const e = exportCloud(), g = Pipeline.groundClean(e.oc);
+  download(Pipeline.toLAS({ pos: g.pos, col: g.col }, { epsg: e.epsg }), exportName('las', e.tag + '_LTM'));
+  toast(`Suelo limpio: ${g.snapped.toLocaleString('es-ES')} puntos ajustados al suelo y ${g.removed.toLocaleString('es-ES')} quitados por debajo (ruido del suelo ±${(g.sigma * 100).toFixed(1)} cm).`, 6000);
+};
 
 // Escala manual: tocar dos puntos y escribir su distancia real
 $('#vw-scale').onclick = () => { V.picking = true; V.picks = []; $('#vw-scale-box').hidden = false; $('#vw-scale-msg').textContent = 'Toca el primer punto en la nube (amplía antes para precisión).'; $('#vw-dist').hidden = true; $('#vw-scale-apply').hidden = true; };
