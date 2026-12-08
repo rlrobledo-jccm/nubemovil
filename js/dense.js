@@ -146,7 +146,7 @@
     const RrT = LA.t3(Rr), out = [];
     const step = opts.step || 1;
     for (let y = 0; y < h; y += step) for (let x = 0; x < w; x += step) {
-      const d = disp[y * w + x]; if (!(d >= (opts.minDispPx || 6))) continue; // disparidad pequeña = profundidad muy imprecisa (estelas)
+      const d = disp[y * w + x]; if (!(d >= (opts.minDispPx || 3))) continue; // disparidad pequeña = profundidad muy imprecisa (estelas)
       const Z = K.f * B / d; if (Z < zmin * 0.7 || Z > zmax * 1.4) continue;
       const pr = [(x - cxn) * Z / K.f, (y - cyn) * Z / K.f, Z];
       const pc = LA.mv3(RrT, pr);                                        // cam_i
@@ -158,7 +158,7 @@
   };
 
   // Fusión por rejilla de vóxeles
-  Dense.voxelFuse = (chunks, voxel, minVotes = 1, coarse = 4) => {
+  Dense.voxelFuse = (chunks, voxel, minVotes = 1, coarse = 6) => {
     // minVotes = nº de mapas de profundidad DISTINTOS que deben coincidir (consistencia multivista), medido en
     // celdas gruesas (coarse × vóxel) para tolerar el ruido. Un par con la profundidad mal estimada no tiene
     // apoyo de los demás y se descarta (bloques desplazados, estelas). La nube se guarda a resolución fina.
