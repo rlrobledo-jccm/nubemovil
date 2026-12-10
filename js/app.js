@@ -1,7 +1,7 @@
 // NubeMóvil – interfaz: proyectos, captura con solape en vivo, procesado y visor 3D.
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/OrbitControls.js';
-const APP_VERSION = 'v21'; // subir junto con sw.js y los VERSION del motor
+const APP_VERSION = 'v22'; // subir junto con sw.js y los VERSION del motor
 
 const $ = (s) => document.querySelector(s);
 const DB = self.DB, Pipeline = self.Pipeline;

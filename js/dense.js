@@ -164,6 +164,21 @@
   const cellKey = (ix, iy, iz) => (ix < -OFF || ix >= OFF || iy < -OFF || iy >= OFF || iz < -OFF || iz >= OFF) ? null : ((ix + OFF) * SP + (iy + OFF)) * SP + (iz + OFF);
   Dense.cellKey = cellKey;
 
+  // Tabla hash de claves numéricas (direccionamiento abierto en arrays tipados): ~24 bytes por entrada frente a
+  // ~100 de un Map con claves double (cada clave es un número en el montón de JS).
+  class NumHash {
+    constructor(cap = 1 << 16) { this.cap = cap; this.mask = cap - 1; this.k = new Float64Array(cap).fill(-1); this.v = new Int32Array(cap); this.n = 0; }
+    slot(key) { const lo = key % 4294967296, hi = (key - lo) / 4294967296; let h = (Math.imul(lo | 0, 0x9E3779B1) ^ Math.imul(hi | 0, 0x85EBCA77)) & this.mask;
+      while (this.k[h] !== -1 && this.k[h] !== key) h = (h + 1) & this.mask; return h; }
+    get(key) { const h = this.slot(key); return this.k[h] === key ? this.v[h] : -1; }
+    set(key, val) {
+      if ((this.n + 1) * 2 > this.cap) { const ok = this.k, ov = this.v; this.cap *= 2; this.mask = this.cap - 1; this.k = new Float64Array(this.cap).fill(-1); this.v = new Int32Array(this.cap); this.n = 0;
+        for (let i = 0; i < ok.length; i++) if (ok[i] !== -1) this.set(ok[i], ov[i]); }
+      const h = this.slot(key); if (this.k[h] !== key) { this.k[h] = key; this.n++; } this.v[h] = val;
+    }
+  }
+  Dense.NumHash = NumHash;
+
   // Compacta un mapa de profundidad a un punto medio por vóxel fino (x,y,z,r,g,b,peso). La fusión da el mismo
   // resultado (la media cae en el mismo vóxel y el peso conserva el recuento) con mucha menos memoria.
   Dense.compact = (pts, voxel) => {
@@ -184,37 +199,42 @@
     // celdas gruesas (coarse × vóxel) para tolerar el ruido. Un par con la profundidad mal estimada no tiene
     // apoyo de los demás y se descarta (bloques desplazados, estelas). La nube se guarda a resolución fina.
     // Memoria: acumuladores en arrays tipados (xyz en Float64, color y peso en Float32) que crecen ×1,5; índices
-    // repartidos en 16 Map (un Map de JS no admite más de 16,7 millones de entradas); cada mapa de profundidad
+    // en tablas hash compactas (un Map de JS gasta mucho más y no admite más de 16,7 millones de entradas); cada mapa de profundidad
     // se suelta (chunks[ci] = null) en cuanto se ha sumado.
-    const NS = 16, maps = Array.from({ length: NS }, () => new Map()), votes = Array.from({ length: NS }, () => new Map());
-    const inv = 1 / voxel, invC = inv / coarse;
-    let cap = 1 << 16, n = 0, xyz = new Float64Array(cap * 3), cw = new Float32Array(cap * 4), cIdx = new Int32Array(cap);
+    // Dos pasadas: 1) votos por celda gruesa; 2) solo se acumulan los vóxeles finos de celdas con votos suficientes
+    // (la mayoría de los vóxeles que luego se descartarían ni se crean).
+    const inv = 1 / voxel, invC = inv / coarse, votes = new NumHash(1 << 14);
     let vcap = 1 << 14, nv = 0, vLast = new Int32Array(vcap), vCnt = new Int32Array(vcap);
     const grow = (a, len) => { const b = new a.constructor(len); b.set(a); return b; };
     for (let ci = 0; ci < chunks.length; ci++) {
       const pts = chunks[ci]; if (!pts) continue;
       for (let i = 0; i < pts.length; i += 7) {
+        const kc = cellKey(Math.floor(pts[i]*invC), Math.floor(pts[i+1]*invC), Math.floor(pts[i+2]*invC)); if (kc === null) continue;
+        let v = votes.get(kc);
+        if (v < 0) { if (nv === vcap) { vcap = Math.ceil(vcap * 1.5); vLast = grow(vLast, vcap); vCnt = grow(vCnt, vcap); } v = nv++; vLast[v] = -1; vCnt[v] = 0; votes.set(kc, v); }
+        if (vLast[v] !== ci) { vLast[v] = ci; vCnt[v]++; }
+      }
+    }
+    vLast = null;
+    const map = new NumHash();
+    let cap = 1 << 16, n = 0, xyz = new Float64Array(cap * 3), cw = new Float32Array(cap * 4), cIdx = new Int32Array(cap);
+    for (let ci = 0; ci < chunks.length; ci++) {
+      const pts = chunks[ci]; if (!pts) continue;
+      for (let i = 0; i < pts.length; i += 7) {
         const key = cellKey(Math.floor(pts[i]*inv), Math.floor(pts[i+1]*inv), Math.floor(pts[i+2]*inv)); if (key === null) continue;
-        const M = maps[key % NS];
-        let a = M.get(key);
-        if (a === undefined) {
-          const kc = cellKey(Math.floor(pts[i]*invC), Math.floor(pts[i+1]*invC), Math.floor(pts[i+2]*invC)), V = votes[kc % NS];
-          let v = V.get(kc);
-          if (v === undefined) {
-            if (nv === vcap) { vcap = Math.ceil(vcap * 1.5); vLast = grow(vLast, vcap); vCnt = grow(vCnt, vcap); }
-            v = nv++; vLast[v] = -1; vCnt[v] = 0; V.set(kc, v);
-          }
+        let a = map.get(key);
+        if (a < 0) {
+          const kc = cellKey(Math.floor(pts[i]*invC), Math.floor(pts[i+1]*invC), Math.floor(pts[i+2]*invC)), v = kc === null ? -1 : votes.get(kc);
+          if (v < 0 || vCnt[v] < minVotes) continue;
           if (n === cap) { cap = Math.ceil(cap * 1.5); xyz = grow(xyz, cap * 3); cw = grow(cw, cap * 4); cIdx = grow(cIdx, cap); }
-          a = n++; cIdx[a] = v; M.set(key, a);
+          a = n++; cIdx[a] = v; map.set(key, a);
         }
         const wt = pts[i + 6], o3 = a * 3, o4 = a * 4;
         xyz[o3] += pts[i] * wt; xyz[o3 + 1] += pts[i + 1] * wt; xyz[o3 + 2] += pts[i + 2] * wt;
         cw[o4] += pts[i + 3] * wt; cw[o4 + 1] += pts[i + 4] * wt; cw[o4 + 2] += pts[i + 5] * wt; cw[o4 + 3] += wt;
-        const v = cIdx[a]; if (vLast[v] !== ci) { vLast[v] = ci; vCnt[v]++; }
       }
       chunks[ci] = null;
     }
-    maps.forEach(M => M.clear()); votes.forEach(V => V.clear());
     const keep = (a) => !(vCnt[cIdx[a]] < minVotes || (minVotes > 1 && cw[a * 4 + 3] < 2));
     let m = 0; for (let a = 0; a < n; a++) if (keep(a)) m++;
     const pos = new Float32Array(m * 3), col = new Uint8Array(m * 3); let k = 0;
@@ -227,12 +247,16 @@
   // (de tamaño cell) ocupadas también por algún otro mapa. Un mapa con la pose mal estimada queda desplazado
   // respecto al resto y su acuerdo es bajo. Es una fracción: basta con una muestra de hasta 20.000 puntos por mapa.
   Dense.agreement = (chunks, cell, keep = null, maxPts = 20000) => {
-    const inv = 1 / cell, owner = new Map(), keys = [];
-    chunks.forEach((pts, ci) => { const ks = new Set(), np = pts.length / 7, st = Math.max(1, Math.floor(np / maxPts)) * 7;
-      for (let i = 0; i < pts.length; i += st) if (!keep || keep(pts[i], pts[i+1], pts[i+2])) { const k = cellKey(Math.floor(pts[i]*inv), Math.floor(pts[i+1]*inv), Math.floor(pts[i+2]*inv)); if (k !== null) ks.add(k); }
-      for (const k of ks) { const o = owner.get(k); if (o === undefined) owner.set(k, ci); else if (o !== ci) owner.set(k, -1); }
-      keys.push(ks); });
-    return keys.map(ks => { if (ks.size < 50) return 1; let a = 0; for (const k of ks) if (owner.get(k) === -1) a++; return a / ks.size; });
+    const inv = 1 / cell, owner = new NumHash(), keys = [];
+    chunks.forEach((pts, ci) => {
+      const seen = new NumHash(1 << 12), ks = [], np = pts.length / 7, st = Math.max(1, Math.floor(np / maxPts)) * 7;
+      for (let i = 0; i < pts.length; i += st) if (!keep || keep(pts[i], pts[i+1], pts[i+2])) {
+        const k = cellKey(Math.floor(pts[i]*inv), Math.floor(pts[i+1]*inv), Math.floor(pts[i+2]*inv)); if (k === null || seen.get(k) >= 0) continue;
+        seen.set(k, 1); ks.push(k);
+      }
+      for (const k of ks) { const o = owner.get(k); if (o === -1) owner.set(k, ci); else if (o !== ci && o !== -2) owner.set(k, -2); }
+      keys.push(Float64Array.from(ks)); });
+    return keys.map(ks => { if (ks.length < 50) return 1; let a = 0; for (const k of ks) if (owner.get(k) === -2) a++; return a / ks.length; });
   };
 
   G.Dense = Dense;
