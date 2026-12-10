@@ -81,7 +81,12 @@ $('#zip-import').onchange = async (e) => {
   const fl = [...e.target.files].sort((a, b) => a.name.localeCompare(b.name, 'es', { numeric: true })); e.target.value = ''; if (!fl.length) return;
   const file = fl[0];
   try {
-    const ents = []; for (const f of fl) ents.push(...await self.readZip(f)); // varias partes de la misma exportación
+    // .zip (una o varias partes) o fotos sueltas (con metadatos.json opcional)
+    const ents = [];
+    for (const f of fl) {
+      if (/\.zip$/i.test(f.name) || f.type === 'application/zip' || f.type === 'application/x-zip-compressed') ents.push(...await self.readZip(f));
+      else ents.push({ name: f.name, blob: async () => f });
+    }
     const mj = ents.find(x => /(^|\/)metadatos\.json$/.test(x.name));
     const md = mj ? JSON.parse(await (await mj.blob()).text()) : null;
     const imgs = ents.filter(x => /\.jpe?g$/i.test(x.name));
@@ -195,7 +200,8 @@ async function addPhoto(blob, meta) {
   return rec;
 }
 $('#file-import').onchange = async (e) => {
-  const files = [...e.target.files].sort((a, b) => a.lastModified - b.lastModified || a.name.localeCompare(b.name));
+  // nombres con número (foto_1, foto_2… foto_100 o IMG_…): orden numérico; si no, por fecha
+  const files = [...e.target.files].sort((a, b) => a.name.localeCompare(b.name, 'es', { numeric: true }) || a.lastModified - b.lastModified);
   toast(`Importando ${files.length} fotos…`);
   for (const f of files) { const ex = await self.readExifFocal(f); await addPhoto(f, { source: 'import', name: f.name, f35: ex.f35 || null, gps: ex.gps || null }); }
   e.target.value = ''; renderProject();
