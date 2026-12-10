@@ -2,7 +2,7 @@
 (function (G) {
   'use strict';
   const LA = G.LA, Geo = G.Geo, SfM = G.SfM, Dense = G.Dense;
-  const P = {}; P.VERSION = 'v23';
+  const P = {}; P.VERSION = 'v24';
 
   P.resizeRGBA = (src, w, h, maxDim) => {
     const s = Math.min(1, maxDim / Math.max(w, h));
@@ -142,7 +142,7 @@
     }
     // 3) SfM
     const colorsAt = (im, u, v) => { const r = thumbs[im], x = Math.min(r.w - 1, Math.round(u * r.w / W)), y = Math.min(r.h - 1, Math.round(v * r.h / H)), k = (y * r.w + x) * 4; return [r.rgba[k], r.rgba[k+1], r.rgba[k+2]]; };
-    const rec = await SfM.reconstruct(cv, feats, mainPairs, K, colorsAt, (m) => log(m), { onStep: tick, progress: (f) => log(null, 0.42 + 0.18 * f) });
+    const rec = await SfM.reconstruct(cv, feats, mainPairs, K, colorsAt, (m) => log(m), { maxCamErr: opts.maxCamErr, elev: Array.from({ length: N }, (_, i) => { const g = src.meta ? (src.meta(i) || {}).gravity : null; return g && g.length === 3 ? Math.asin(Math.max(-1, Math.min(1, g[2]))) * 180 / Math.PI : null; }), onStep: tick, progress: (f) => log(null, 0.42 + 0.18 * f) });
     const nReg = rec.cams.filter(Boolean).length;
     // comprobación de geometría degenerada (nube en línea / plano por falta de desplazamiento)
     {

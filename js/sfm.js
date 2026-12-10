@@ -408,6 +408,34 @@
     const fin = runBA(30, true);
     triangulateNew(); runBA(10, true);
     log(`Ajuste de haces final: error medio ${fin.endRMS.toFixed(2)} px, focal ${K.f.toFixed(1)} px`);
+    // Fotos con error de reproyección alto (mal situadas, movidas o con reflejos): se quitan y se reajusta.
+    // Umbral: opts.maxCamErr (px, a la resolución de trabajo) o automático = máx(1,5 px; 2,5 × el valor típico); también
+    // se quitan las que tienen más del 40 % de puntos con más de 4 px o menos de 12 puntos.
+    if (opts.maxCamErr !== 0) {
+      // error de cada foto = mediana de sus residuos (robusta: las pistas largas arrastran alguna correspondencia mala
+      // que el ajuste con Huber apenas nota, y con la media una sola foto parecía tener 20 px)
+      const errs = Array.from({ length: N }, () => []);
+      for (const [tid, pt] of points) for (const [im, k] of obsOf(tid)) { const e = reprojErr(cams[im], pt.X, kpXY(im, k)); errs[im].push(isFinite(e) ? e : 1e3); }
+      const rms = []; for (let i = 0; i < N; i++) if (cams[i] && errs[i].length) { const a = errs[i].sort((x, y) => x - y); rms.push([i, a[a.length >> 1], a.length, a.filter(e => e > 4).length / a.length]); }
+      if (opts.debugCamErr) opts.debugCamErr(rms);
+      const srt = rms.map(r => r[1]).sort((a, b) => a - b), med = srt[srt.length >> 1] || 0;
+      const thr = opts.maxCamErr > 0 ? opts.maxCamErr : Math.max(1.5, 2.5 * med);
+      const bad = rms.filter(([i, e, c, fo]) => i !== init.i && (e > thr || c < 12 || fo > 0.4));
+      log(`Error por foto (mediana de sus puntos): típico ${med.toFixed(2)} px, máximo ${(srt[srt.length - 1] || 0).toFixed(2)} px (umbral ${thr.toFixed(2)} px)`);
+      // error según la inclinación (sensor de gravedad del móvil): ¿las fotos hacia arriba salen peor?
+      if (opts.elev) {
+        const grp = [[-90, 10, 'horizontales o hacia abajo'], [10, 25, 'algo inclinadas (10–25°)'], [25, 91, 'muy inclinadas (>25°)']].map(([a, b, t]) => {
+          const es = rms.filter(([i]) => opts.elev[i] != null && opts.elev[i] >= a && opts.elev[i] < b).map(r => r[1]).sort((x, y) => x - y);
+          return es.length ? `${t}: ${es.length} fotos, mediana ${es[es.length >> 1].toFixed(2)} px` : null; }).filter(Boolean);
+        if (grp.length > 1) log(`Error por inclinación → ${grp.join(' · ')}`);
+      }
+      if (bad.length && bad.length < 0.3 * rms.length) {
+        for (const [i] of bad) cams[i] = null;
+        for (const tid of [...points.keys()]) if (obsOf(tid).length < 2) points.delete(tid);
+        const r2 = runBA(15, true);
+        log(`Descartadas ${bad.length} foto(s) con error alto o pocos puntos: ${bad.map(([i, e, c]) => `${i + 1} (${c < 12 ? c + ' puntos' : e.toFixed(2) + ' px'}${opts.elev && opts.elev[i] != null ? `, ${Math.round(opts.elev[i])}°` : ''})`).join(', ')}. Nuevo error medio ${r2.endRMS.toFixed(2)} px`);
+      } else if (bad.length) log(`⚠️ ${bad.length} fotos superan el umbral: demasiadas para descartarlas (revisa la captura)`);
+    }
     // color de puntos dispersos
     for (const [tid, pt] of points) { const [im, k] = obsOf(tid)[0]; pt.color = colorsAt(im, ...kpXY(im, k)); pt.track = tid; }
     return { cams, points, tracks, kpTrack, K };
@@ -426,6 +454,6 @@
     return res;
   };
 
-  SfM.VERSION = 'v23';
+  SfM.VERSION = 'v24';
   G.SfM = SfM;
 })(typeof self !== 'undefined' ? self : globalThis);

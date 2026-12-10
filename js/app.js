@@ -1,7 +1,7 @@
 // NubeMóvil – interfaz: proyectos, captura con solape en vivo, procesado y visor 3D.
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/OrbitControls.js';
-const APP_VERSION = 'v23'; // subir junto con sw.js y los VERSION del motor
+const APP_VERSION = 'v24'; // subir junto con sw.js y los VERSION del motor
 
 const $ = (s) => document.querySelector(s);
 const DB = self.DB, Pipeline = self.Pipeline;
@@ -686,6 +686,7 @@ $('#btn-process').onclick = () => {
   const p = state.project;
   // modo parcela sin ARCore: el marcador del jalón sirve también para la escala de la nube
   const plotMarker = p.plot && p.plot.plan.markerCm && !state.photos.some(x => x.meta.ar && x.meta.ar.pos) ? p.plot.plan.markerCm : '';
+  $('#opt-maxerr').value = p.maxCamErr ?? '';
   $('#opt-marker').value = p.markerCm || plotMarker; $('#opt-f35').value = p.f35 || ''; $('#opt-loop').checked = !!p.loop;
   // levantamientos largos (disparo por intervalos): se puede usar 1 de cada 2 o 3 fotos (mitad o tercio de tiempo y memoria)
   const nP = state.photos.length; $('#opt-every-box').hidden = nP < 120;
@@ -728,7 +729,8 @@ $('#btn-run').onclick = async () => {
   const f35 = p.f35 || state.photos.find(x => x.meta.f35)?.meta.f35 || (allCam ? learnedF35() : allFull ? learnedF35foto() : null) || null;
   // nº máximo de mapas de profundidad: en el móvil, 100 (memoria); en el PC, 400
   const movil = !!self.Nativo?.activo || /Android|iPhone|iPad/i.test(navigator.userAgent);
-  const opts = { ...q, f35, markerSize: p.markerCm ? p.markerCm / 100 : null, loop: p.loop, dense: $('#opt-dense').checked, maxPairs: movil ? 100 : 400 };
+  const me = $('#opt-maxerr').value.trim(); p.maxCamErr = me === '' ? null : Math.max(0, parseFloat(me.replace(',', '.')) || 0); await DB.put('projects', p);
+  const opts = { ...q, maxCamErr: p.maxCamErr ?? undefined, f35, markerSize: p.markerCm ? p.markerCm / 100 : null, loop: p.loop, dense: $('#opt-dense').checked, maxPairs: movil ? 100 : 400 };
   $('#proc-settings').hidden = true; $('#proc-run').hidden = false; $('#proc-log').textContent = ''; procStart = Date.now();
   let wake = null; try { wake = await navigator.wakeLock?.request('screen'); } catch (e) { /* opcional */ }
   state.running = p.id; saveRunLog(true);

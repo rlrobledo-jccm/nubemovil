@@ -27,7 +27,7 @@
   </div>
   <p class="foot" id="calib-status"></p>
   <p class="foot" id="engine-status">Cargando motor de cálculo…</p>
-  <p class="foot version" id="app-version">NubeMóvil v23</p>
+  <p class="foot version" id="app-version">NubeMóvil v24</p>
 </section>
 
 <!-- Proyecto -->
@@ -110,6 +110,7 @@
     <label id="opt-every-box">Fotos a usar
       <select id="opt-every"><option value="1">Todas</option><option value="2">1 de cada 2</option><option value="3">1 de cada 3</option></select>
       <small id="opt-every-hint"></small></label>
+    <label>Error máximo por foto (px) <input id="opt-maxerr" type="number" inputmode="decimal" step="0.1" min="0" placeholder="auto (1,5 px o 2,5× el típico)"><small class="hint">Las fotos con más error se quitan y se reajusta. 0 = no quitar ninguna.</small></label>
     <label class="check"><input id="opt-loop" type="checkbox"> Recorrido cerrado (la última foto vuelve a ver la primera)</label>
     <label class="check"><input id="opt-dense" type="checkbox" checked> Nube densa (si no, solo puntos dispersos)</label>
     <button id="btn-run" class="primary">Empezar</button>
