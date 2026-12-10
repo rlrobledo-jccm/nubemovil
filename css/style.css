@@ -58,6 +58,18 @@ dialog { border:0; border-radius:16px; max-width:560px; width:92%; } dialog li {
 #auto-box { position:absolute; bottom:calc(max(18px, env(safe-area-inset-bottom)) + 96px); left:10px; right:10px; background:#000a; border-radius:12px; padding:6px 10px; font-size:.85rem; display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
 #auto-box button { padding:.3rem .6rem; background:#ffffff22; color:#fff; border-radius:8px; } #auto-box button.sel { background:var(--ok); color:#000; }
 #auto-state { margin-left:auto; opacity:.85; }
+#int-toggle.on { background:var(--ok); color:#000; }
+#int-box { position:absolute; bottom:calc(max(18px, env(safe-area-inset-bottom)) + 96px); left:10px; right:10px; background:#000b; border-radius:12px; padding:6px 10px; font-size:.85rem; display:flex; flex-direction:column; gap:4px; }
+#int-box .row { margin:0; gap:6px; flex-wrap:wrap; align-items:center; }
+#int-box select, #int-box button { padding:.3rem .5rem; background:#ffffff22; color:#fff; border:0; border-radius:8px; font-size:.85rem; margin:0; width:auto; }
+#int-box select option { color:#000; } #int-box button.on { background:var(--ok); color:#000; }
+#int-box .chk { display:flex; gap:4px; align-items:center; margin:0; } #int-box .chk input { width:auto; margin:0; }
+#int-state { opacity:.9; } #int-state.warn { color:#ffd479; } #int-state.bad { color:#ff9a9d; }
+#int-box[hidden], #int-box [hidden], #int-big[hidden] { display:none !important; }
+#int-big { position:absolute; left:50%; top:30%; transform:translateX(-50%); background:#000c; color:#fff; padding:10px 16px; border-radius:14px; font-size:1.15rem; font-weight:600; text-align:center; max-width:86%; pointer-events:none; }
+#int-big.go { color:#8ef0b5; }
+#shutter.run { background:#e5484d; border-color:#e5484d66; animation: pulse 1.4s infinite; }
+body:has(#int-box:not([hidden])) #plot-hud { bottom:calc(max(18px, env(safe-area-inset-bottom)) + 196px); }
 #shutter.auto { animation: pulse 1.4s infinite; } @keyframes pulse { 50% { box-shadow:0 0 0 8px #2fbf7155; } }
 #gps-badge { position:absolute; left:14px; bottom:-14px; font-size:.7rem; opacity:.85; white-space:nowrap; }
 #expo-mode { width:auto; padding:0 10px; border-radius:22px; font-size:.8rem; }
@@ -77,3 +89,4 @@ dialog { border:0; border-radius:16px; max-width:560px; width:92%; } dialog li {
 html:has(body.ar), body.ar, body.ar #v-capture, body.ar #cam-wrap { background:transparent !important; }
 body.ar #video, body.ar #ghost, body.ar #overlay, body.ar #ghost-toggle, body.ar #expo-mode, body.ar #expo-box, body.ar #clip-warn { display:none !important; }
 #plot-center { font-weight:600; }
+#opt-every-box[hidden] { display:none !important; } #opt-every-hint { display:block; opacity:.75; font-weight:normal; }

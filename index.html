@@ -23,10 +23,11 @@
   <div class="row small">
     <a href="markers.html" class="btn ghost">🖨️ Imprimir marcadores de escala</a>
     <button id="btn-help" class="ghost">❓ Cómo capturar</button>
+    <label class="btn ghost" title="Un .zip de «Exportar fotos», por ejemplo para calcular en el PC">📦 Importar levantamiento (.zip o fotos)<input id="zip-import" type="file" accept=".zip,application/zip,image/jpeg,.json" multiple hidden></label>
   </div>
   <p class="foot" id="calib-status"></p>
   <p class="foot" id="engine-status">Cargando motor de cálculo…</p>
-  <p class="foot version" id="app-version">NubeMóvil v19</p>
+  <p class="foot version" id="app-version">NubeMóvil v23</p>
 </section>
 
 <!-- Proyecto -->
@@ -59,12 +60,27 @@
     <button class="back round" id="cap-close">✕</button>
     <div id="ov-box"><div id="ov-bar"><div id="ov-fill"></div><div class="tick t60"></div><div class="tick t85"></div></div><div id="ov-text">Primera foto: encuadra la escena</div></div>
     <button class="round" id="expo-mode" hidden title="Exposición automática / manual">☀</button>
+    <button class="round" id="int-toggle" title="Disparo por intervalos / ráfaga por estación">⏱</button>
     <button class="round" id="auto-toggle" title="Disparo automático">A</button>
     <button class="round" id="ghost-toggle" title="Fantasma de la foto anterior">👻</button>
   </div>
   <div id="auto-box" hidden>Auto · paso:
     <button data-step="short">corto</button><button data-step="normal">normal</button><button data-step="long">largo</button>
     <span id="auto-state"></span></div>
+  <div id="int-box" hidden>
+    <div class="row">
+      <select id="int-mode"><option value="cont">⏱ Cada</option><option value="burst">📸 Ráfaga por estación</option></select>
+      <select id="int-s"><option value="0.5">0,5 s</option><option value="1">1 s</option><option value="1.5">1,5 s</option><option value="2">2 s</option><option value="3">3 s</option><option value="5">5 s</option></select>
+      <span id="int-burst-opts"><select id="int-n"><option value="3">3 fotos</option><option value="5">5 fotos</option><option value="7">7 fotos</option></select>
+      <select id="int-pat"><option value="lado">pasos laterales</option><option value="pertiga">subiendo la pértiga</option><option value="cruz">en cruz</option></select></span>
+    </div>
+    <div class="row">
+      <label class="chk"><input id="int-hr" type="checkbox"> <span id="int-hr-txt">Resolución completa</span></label>
+      <button id="int-lock">🔒 Fijar foco y exposición</button>
+    </div>
+    <div id="int-state"></div>
+  </div>
+  <div id="int-big" hidden></div>
   <div id="expo-box" hidden><span>☀</span><input id="expo" type="range"><span id="expo-val"></span></div>
   <div id="clip-warn" hidden>Zonas quemadas (blanco puro): baja la exposición ☀</div>
   <div id="plot-hud" hidden>
@@ -87,9 +103,13 @@
         <option value="fast">Rápida (vista previa)</option>
         <option value="normal" selected>Normal</option>
         <option value="high">Alta (lenta)</option>
+        <option value="max">Máxima (para PC: más detalle, muy lenta y mucha memoria)</option>
       </select></label>
     <label>Lado del marcador impreso (cm, parte negra) <input id="opt-marker" type="number" inputmode="decimal" step="0.1" min="0" placeholder="vacío = sin marcador"></label>
     <label>Focal equivalente 35 mm <input id="opt-f35" type="number" inputmode="decimal" step="0.5" min="10" max="200" placeholder="auto (aprendida, EXIF o 26)"></label>
+    <label id="opt-every-box">Fotos a usar
+      <select id="opt-every"><option value="1">Todas</option><option value="2">1 de cada 2</option><option value="3">1 de cada 3</option></select>
+      <small id="opt-every-hint"></small></label>
     <label class="check"><input id="opt-loop" type="checkbox"> Recorrido cerrado (la última foto vuelve a ver la primera)</label>
     <label class="check"><input id="opt-dense" type="checkbox" checked> Nube densa (si no, solo puntos dispersos)</label>
     <button id="btn-run" class="primary">Empezar</button>
@@ -133,6 +153,11 @@
     <li><b>Muévete, no gires.</b> Entre foto y foto camina 1 o 2 pasos de lado (o alrededor del objeto), apuntando siempre a la zona que quieres levantar. Si giras el móvil desde el mismo sitio no hay profundidad y la nube sale como una línea o un abanico. La app te avisa si detecta que has girado.</li>
     <li><b>Sigue la barra.</b> Verde = buena zona común con la foto anterior y ángulo suficiente: dispara. El contorno marca la zona común. Alrededor de un objeto (árbol), déjalo en el centro de la imagen y avanza unos 10° por foto (≈36 fotos por vuelta), manteniendo la misma distancia: a 3 m del tronco son unos 50 cm, menos de un paso. Incluye algo de suelo alrededor de la base.</li>
     <li><b>Automático (botón A):</b> haz la primera foto, luego camina y detente; al quedarte quieto con buen solape dispara solo. Si vibra 3 veces, para.</li>
+    <li><b>Por intervalos (botón ⏱):</b> el disparador arranca y para una foto cada 0,5–5 s, para ir caminando o con el móvil en una pértiga. Cada foto suena con un pitido; un pitido grave significa que se perdió el solape con la anterior (camina más despacio o baja el intervalo). En modo parcela solo dispara cuando has avanzado al menos medio paso.</li>
+    <li><b>Ráfaga por estación (⏱ → 📸):</b> en cada estación tocas el disparador y la app hace 3, 5 o 7 fotos, pero <b>entre foto y foto tienes que desplazar el móvil</b> (paso lateral de unos 30 cm o subir la pértiga un tramo): girar desde el mismo sitio no da profundidad. Dispara sola al notar que te has movido y vuelto a quedarte quieto. Las fotos de la ráfaga además enlazan bien una estación con la siguiente.</li>
+    <li><b>🔒 Fijar foco y exposición:</b> apunta a la zona de interés a la distancia típica y tócalo; así todas las fotos salen con el mismo foco, brillo y color. Desbloquéalo si cambia mucho la luz.</li>
+    <li><b>Resolución completa:</b> foto de todo el sensor en vez de la imagen de vídeo. Ocupa mucho más (4–6 MB por foto) y cada foto tarda algo más; la app reduce igualmente a 1.280–1.600 px al procesar, así que la ganancia es sobre todo para exportar las fotos a otros programas. No mezcles fotos de vídeo y de resolución completa en el mismo levantamiento.</li>
+    <li><b>Calcular en el PC:</b> con cientos de fotos es mucho más rápido. En el móvil, «📤 Exportar fotos»; en el PC abre esta misma web en Chrome y usa «📦 Importar levantamiento (.zip)» en la pantalla de inicio: se recupera el orden y los datos de sensores, GPS y ARCore.</li>
     <li><b>Misma orientación</b> (todas en vertical o todas en horizontal) y sin zoom.</li>
     <li><b>Escala:</b> coloca uno o varios marcadores impresos en la escena (planos, bien visibles en varias fotos) e indica su lado al procesar. También puedes escalar después marcando dos puntos de distancia conocida.</li>
     <li><b>Recorridos largos:</b> camina de forma continua; para cerrar una vuelta, termina viendo lo mismo que al principio y marca «recorrido cerrado».</li>

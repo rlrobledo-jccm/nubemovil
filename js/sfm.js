@@ -116,14 +116,14 @@
     for (const p of pairs) for (const [a, b] of p.matches) {
       const ra = find(offs[p.i] + a), rb = find(offs[p.j] + b); if (ra !== rb) parent[ra] = rb;
     }
-    const groups = new Map();
-    for (let im = 0; im < feats.length; im++) for (let k = 0; k < feats[im].n; k++) {
-      const g = offs[im] + k, r = find(g); if (r === g && parent[g] === g) { /* puede ser singleton */ }
-      let arr = groups.get(r); if (!arr) { arr = []; groups.set(r, arr); } arr.push([im, k]);
-    }
+    // Agrupar por raíz contando con arrays tipados: solo se crean listas para las pistas de 2 o más vistas
+    // (antes había un array por cada punto característico: con cientos de fotos, cientos de MB).
+    const imOf = new Int32Array(tot); feats.forEach((f, im) => imOf.fill(im, offs[im], offs[im] + f.n));
+    const cnt = new Int32Array(tot); for (let g = 0; g < tot; g++) cnt[find(g)]++;
     const tracks = [], kpTrack = feats.map(f => new Int32Array(f.n).fill(-1));
-    for (const arr of groups.values()) {
-      if (arr.length < 2) continue;
+    const lists = new Map();
+    for (let g = 0; g < tot; g++) { const r = find(g); if (cnt[r] < 2) continue; let arr = lists.get(r); if (!arr) { arr = []; lists.set(r, arr); } arr.push([imOf[g], g - offs[imOf[g]]]); }
+    for (const arr of lists.values()) {
       const imgs = new Set(arr.map(a => a[0])); if (imgs.size !== arr.length) continue; // conflicto: dos puntos de la misma imagen
       const id = tracks.length; tracks.push(arr);
       for (const [im, k] of arr) kpTrack[im][k] = id;
@@ -158,63 +158,70 @@
     let ptsX = ptIds.map(id => points.get(id).X.slice());
     let curCost = cost(f, cams, ptsX);
     const startCost = curCost;
+    // Bloques por observación en arrays planos (7 columnas: 6 de la cámara + focal; 21 valores por observación).
+    // Antes cada observación creaba varios arrays pequeños: con cientos de fotos eran cientos de MB por iteración.
+    let nObsMax = 0, maxPer = 0; for (const l of byPt) { nObsMax += l.length; maxPer = Math.max(maxPer, l.length); }
+    const oCi = new Int32Array(nObsMax), oH = new Float64Array(nObsMax * 21), pStart = new Int32Array(ptIds.length + 1);
+    const Hpp = new Float64Array(ptIds.length * 9), gp = new Float64Array(ptIds.length * 3), T = new Float64Array(maxPer * 21);
+    const HppInv = new Array(ptIds.length);
+    const slot = (ci, a) => a < 6 ? (ci >= 0 ? ci * 6 + a : -1) : (optF ? fI : -1);
     for (let it = 0; it < iters; it++) {
       const H = new Float64Array(D * D), g = new Float64Array(D);
-      const Hpp = [], gp = [], Hcp = []; // por punto
+      Hpp.fill(0); gp.fill(0); let no = 0;
+      const ja = new Float64Array(7), jb = new Float64Array(7), ix = new Int32Array(7);
       for (let pk = 0; pk < ptIds.length; pk++) {
-        const hpp = new Float64Array(9), gpp = new Float64Array(3), list = [];
-        const X = ptsX[pk];
+        pStart[pk] = no;
+        const X = ptsX[pk], hpp = pk * 9, gpp = pk * 3;
         for (const k of byPt[pk]) {
           const o = obs[k], c = cams[o.c];
           const RX = LA.mv3(c.R, X), P = LA.add(RX, c.t);
           if (P[2] <= 1e-9) continue;
           const iz = 1 / P[2], x = P[0] * iz, y = P[1] * iz;
-          const r = [f * x + K.cx - o.u, f * y + K.cy - o.v];
-          const e = Math.hypot(r[0], r[1]), w = e <= huber ? 1 : huber / e;
+          const r0 = f * x + K.cx - o.u, r1 = f * y + K.cy - o.v;
+          const e = Math.hypot(r0, r1), w = e <= huber ? 1 : huber / e;
           const dP = [f * iz, 0, -f * x * iz, 0, f * iz, -f * y * iz]; // 2×3
           // dP/dω = -[RX]_x
           const S = [0, RX[2], -RX[1], -RX[2], 0, RX[0], RX[1], -RX[0], 0];
           const Jw = LA.matmul(dP, S, 2, 3, 3), Jp = LA.matmul(dP, c.R, 2, 3, 3);
-          const idx = [], J = [[], []];
-          const ci = camIdx.get(o.c);
-          if (ci !== undefined) {
-            for (let a = 0; a < 3; a++) { idx.push(ci * 6 + a); J[0].push(Jw[a]); J[1].push(Jw[3 + a]); }
-            for (let a = 0; a < 3; a++) { idx.push(ci * 6 + 3 + a); J[0].push(dP[a]); J[1].push(dP[3 + a]); }
+          const ci0 = camIdx.get(o.c), ci = ci0 === undefined ? -1 : ci0;
+          let m = 0;
+          for (let a = 0; a < 7; a++) {
+            const id = slot(ci, a); ix[a] = id; if (id < 0) { ja[a] = 0; jb[a] = 0; continue; }
+            if (a < 3) { ja[a] = Jw[a]; jb[a] = Jw[3 + a]; } else if (a < 6) { ja[a] = dP[a - 3]; jb[a] = dP[a]; } else { ja[a] = x; jb[a] = y; }
+            m++;
           }
-          if (optF) { idx.push(fI); J[0].push(x); J[1].push(y); }
-          const m = idx.length;
-          for (let a = 0; a < m; a++) {
-            g[idx[a]] += w * (J[0][a] * r[0] + J[1][a] * r[1]);
-            for (let b = 0; b < m; b++) H[idx[a] * D + idx[b]] += w * (J[0][a] * J[0][b] + J[1][a] * J[1][b]);
-          }
+          for (let a = 0; a < 7; a++) { const ia = ix[a]; if (ia < 0) continue;
+            g[ia] += w * (ja[a] * r0 + jb[a] * r1);
+            for (let b = 0; b < 7; b++) { const ib = ix[b]; if (ib >= 0) H[ia * D + ib] += w * (ja[a] * ja[b] + jb[a] * jb[b]); } }
           for (let a = 0; a < 3; a++) {
-            gpp[a] += w * (Jp[a] * r[0] + Jp[3 + a] * r[1]);
-            for (let b = 0; b < 3; b++) hpp[a * 3 + b] += w * (Jp[a] * Jp[b] + Jp[3 + a] * Jp[3 + b]);
+            gp[gpp + a] += w * (Jp[a] * r0 + Jp[3 + a] * r1);
+            for (let b = 0; b < 3; b++) Hpp[hpp + a * 3 + b] += w * (Jp[a] * Jp[b] + Jp[3 + a] * Jp[3 + b]);
           }
-          const hcp = new Float64Array(m * 3);
-          for (let a = 0; a < m; a++) for (let b = 0; b < 3; b++) hcp[a * 3 + b] = w * (J[0][a] * Jp[b] + J[1][a] * Jp[3 + b]);
-          list.push({ idx, hcp });
+          const ho = no * 21; oCi[no] = ci;
+          for (let a = 0; a < 7; a++) for (let b = 0; b < 3; b++) oH[ho + a * 3 + b] = ix[a] < 0 ? 0 : w * (ja[a] * Jp[b] + jb[a] * Jp[3 + b]);
+          no++;
         }
-        Hpp.push(hpp); gp.push(gpp); Hcp.push(list);
       }
+      pStart[ptIds.length] = no;
       let accepted = false;
       for (let tries = 0; tries < 6 && !accepted; tries++) {
         const S = Float64Array.from(H), rhs = Float64Array.from(g);
         for (let i = 0; i < D; i++) S[i * D + i] += lambda * (H[i * D + i] + 1e-6);
-        const HppInv = [];
         for (let pk = 0; pk < ptIds.length; pk++) {
-          const h = Float64Array.from(Hpp[pk]); for (let a = 0; a < 3; a++) h[a * 4] += lambda * h[a * 4] + 1e-9;
-          const inv = LA.inv3(h); HppInv.push(inv); if (!inv) continue;
-          const list = Hcp[pk];
-          // T_a = Hcp_a · Hpp⁻¹  (m×3)
-          const T = list.map(({ idx, hcp }) => LA.matmul(hcp, inv, idx.length, 3, 3));
-          for (let a = 0; a < list.length; a++) {
-            const ia = list[a].idx, Ta = T[a];
-            for (let r = 0; r < ia.length; r++) rhs[ia[r]] -= Ta[r*3]*gp[pk][0] + Ta[r*3+1]*gp[pk][1] + Ta[r*3+2]*gp[pk][2];
-            for (let b = 0; b < list.length; b++) {
-              const ib = list[b].idx, hb = list[b].hcp;
-              for (let r = 0; r < ia.length; r++) for (let s = 0; s < ib.length; s++)
-                S[ia[r] * D + ib[s]] -= Ta[r*3]*hb[s*3] + Ta[r*3+1]*hb[s*3+1] + Ta[r*3+2]*hb[s*3+2];
+          const h = Hpp.slice(pk * 9, pk * 9 + 9); for (let a = 0; a < 3; a++) h[a * 4] += lambda * h[a * 4] + 1e-9;
+          const inv = LA.inv3(h); HppInv[pk] = inv; if (!inv) continue;
+          const s0 = pStart[pk], s1 = pStart[pk + 1], g0 = gp[pk * 3], g1 = gp[pk * 3 + 1], g2 = gp[pk * 3 + 2];
+          // T_a = Hcp_a · Hpp⁻¹  (7×3 por observación)
+          for (let q = s0; q < s1; q++) { const ho = q * 21, to = (q - s0) * 21;
+            for (let r = 0; r < 7; r++) for (let c = 0; c < 3; c++) T[to + r * 3 + c] = oH[ho + r * 3] * inv[c] + oH[ho + r * 3 + 1] * inv[3 + c] + oH[ho + r * 3 + 2] * inv[6 + c]; }
+          for (let q = s0; q < s1; q++) {
+            const ciA = oCi[q], to = (q - s0) * 21;
+            for (let r = 0; r < 7; r++) { const ia = slot(ciA, r); if (ia < 0) continue;
+              const t0 = T[to + r * 3], t1 = T[to + r * 3 + 1], t2 = T[to + r * 3 + 2];
+              rhs[ia] -= t0 * g0 + t1 * g1 + t2 * g2;
+              for (let qb = s0; qb < s1; qb++) { const ciB = oCi[qb], hb = qb * 21;
+                for (let sI = 0; sI < 7; sI++) { const ib = slot(ciB, sI); if (ib < 0) continue;
+                  S[ia * D + ib] -= t0 * oH[hb + sI * 3] + t1 * oH[hb + sI * 3 + 1] + t2 * oH[hb + sI * 3 + 2]; } }
             }
           }
         }
@@ -229,8 +236,8 @@
         const newF = optF ? f + dc[fI] : f;
         const newPts = ptsX.map((X, pk) => {
           const inv = HppInv[pk]; if (!inv) return X;
-          const b = Array.from(gp[pk]);
-          for (const { idx, hcp } of Hcp[pk]) for (let r = 0; r < idx.length; r++) for (let s = 0; s < 3; s++) b[s] += hcp[r*3+s] * dc[idx[r]];
+          const b = [gp[pk * 3], gp[pk * 3 + 1], gp[pk * 3 + 2]];
+          for (let q = pStart[pk]; q < pStart[pk + 1]; q++) for (let r = 0; r < 7; r++) { const id = slot(oCi[q], r); if (id < 0) continue; for (let s = 0; s < 3; s++) b[s] += oH[q * 21 + r * 3 + s] * dc[id]; }
           const d = LA.mv3(inv, b);
           return [X[0] - d[0], X[1] - d[1], X[2] - d[2]];
         });
@@ -419,6 +426,6 @@
     return res;
   };
 
-  SfM.VERSION = 'v19';
+  SfM.VERSION = 'v23';
   G.SfM = SfM;
 })(typeof self !== 'undefined' ? self : globalThis);

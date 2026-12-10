@@ -284,11 +284,13 @@ public class NubemovilPlugin extends Plugin {
     public void guardarInicio(PluginCall call) {
         try {
             String nombre = limpiar(call.getString("nombre", "nubemovil.bin"));
-            File dir = new File(getContext().getCacheDir(), "export");
+            // Carpeta propia por guardado: dos exportaciones con el mismo nombre a la vez (doble toque, LAS y LAS inventario)
+            // escribían en el mismo fichero y lo mezclaban (LAS ilegible).
+            String id = Long.toString(System.nanoTime());
+            File dir = new File(new File(getContext().getCacheDir(), "export"), id);
             dir.mkdirs();
             File f = new File(dir, nombre);
             new FileOutputStream(f).close();
-            String id = Long.toString(System.nanoTime());
             guardando.put(id, f);
             tipos.put(id, call.getString("tipo", "application/octet-stream"));
             JSObject r = new JSObject(); r.put("id", id); call.resolve(r);
