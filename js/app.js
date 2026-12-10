@@ -1,7 +1,7 @@
 // NubeMóvil – interfaz: proyectos, captura con solape en vivo, procesado y visor 3D.
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/OrbitControls.js';
-const APP_VERSION = 'v22'; // subir junto con sw.js y los VERSION del motor
+const APP_VERSION = 'v23'; // subir junto con sw.js y los VERSION del motor
 
 const $ = (s) => document.querySelector(s);
 const DB = self.DB, Pipeline = self.Pipeline;
@@ -78,18 +78,20 @@ $('#btn-help').onclick = () => $('#help').showModal();
 // Importar un levantamiento exportado («Exportar fotos»): pensado para calcular en el PC, con más memoria y más rápido.
 // Recupera el orden, los datos de sensores (giro, GPS, ARCore) y los ajustes de la parcela de metadatos.json.
 $('#zip-import').onchange = async (e) => {
-  const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+  const fl = [...e.target.files].sort((a, b) => a.name.localeCompare(b.name, 'es', { numeric: true })); e.target.value = ''; if (!fl.length) return;
+  const file = fl[0];
   try {
-    const ents = await self.readZip(file);
+    const ents = []; for (const f of fl) ents.push(...await self.readZip(f)); // varias partes de la misma exportación
     const mj = ents.find(x => /(^|\/)metadatos\.json$/.test(x.name));
     const md = mj ? JSON.parse(await (await mj.blob()).text()) : null;
     const imgs = ents.filter(x => /\.jpe?g$/i.test(x.name));
     if (!imgs.length) throw new Error('El .zip no tiene fotos .jpg');
     const byName = new Map(imgs.map(x => [x.name.split('/').pop(), x]));
+    if (md && md.partes > 1 && fl.length < md.partes) toast(`Ojo: la exportación tiene ${md.partes} partes y has elegido ${fl.length}. Se importan solo esas fotos.`, 6000);
     const order = md && md.fotos ? md.fotos.map(m => ({ ent: byName.get(m.foto), meta: m })).filter(x => x.ent)
       : imgs.sort((a, b) => a.name.localeCompare(b.name, 'es', { numeric: true })).map(ent => ({ ent, meta: null }));
     const aj = (md && md.ajustes) || {};
-    const proj = { name: (md && md.levantamiento) || file.name.replace(/(_fotos)?\.zip$/i, ''), created: Date.now(), nPhotos: 0, imported: true };
+    const proj = { name: (md && md.levantamiento) || file.name.replace(/(_fotos)?(_parte\d+de\d+)?\.zip$/i, ''), created: Date.now(), nPhotos: 0, imported: true };
     for (const k of ['plot', 'f35', 'markerCm', 'loop', 'interval']) if (aj[k] != null) proj[k] = aj[k];
     const id = await DB.put('projects', proj); proj.id = id;
     state.project = proj; state.photos = [];
@@ -143,20 +145,37 @@ async function shareOrDownload(file) {
   catch (e) { if (e && e.name === 'AbortError') return; }
   download(file, file.name, file.type);
 }
+// Exportar fotos: en partes de como mucho ~200 MB (un .zip enorme fallaba al guardarlo o compartirlo en el móvil).
+// En la app Android cada parte se guarda en Descargas/NubeMovil; en el navegador se descarga. Con una sola parte
+// pequeña se ofrece compartir, como antes. Cada parte lleva metadatos.json completo, así que el PC las une al importar.
 $('#btn-export-photos').onclick = async () => {
   const ph = await DB.photos(state.project.id); if (!ph.length) { toast('No hay fotos.'); return; }
-  toast(`Preparando ${ph.length} fotos…`);
-  const files = [], meta = [], pad = Math.max(2, String(ph.length).length);
-  for (const [k, x] of ph.entries()) {
-    const name = `foto_${String(k + 1).padStart(pad, '0')}.jpg`;
-    files.push({ name, data: x.blob, crc: self.zipCrc(new Uint8Array(await x.blob.arrayBuffer())) }); meta.push({ foto: name, ...x.meta });
-  }
-  const res = await DB.get('results', state.project.id), P = state.project;
+  const PARTE_MAX = (parseFloat(localStorage.getItem('nubemovil.parteMB')) || 200) * 1024 * 1024; // tamaño de parte (MB), ajustable para pruebas
+  const P = state.project, pad = Math.max(2, String(ph.length).length), names = ph.map((x, k) => `foto_${String(k + 1).padStart(pad, '0')}.jpg`);
+  const res = await DB.get('results', P.id);
   const ajustes = { plot: P.plot || null, f35: P.f35 || null, markerCm: P.markerCm || null, loop: !!P.loop, interval: P.interval || null, created: P.created };
-  files.push({ name: 'metadatos.json', data: new TextEncoder().encode(JSON.stringify({ app: 'NubeMóvil', version: APP_VERSION, levantamiento: P.name, ajustes, fotos: meta }, null, 1)) });
-  const logTxt = state.project.lastLog || (res && res.log); if (logTxt) files.push({ name: 'registro_procesado.txt', data: new TextEncoder().encode(logTxt) });
-  const zip = new File([self.makeZip(files)], `${safeName(state.project.name)}_fotos.zip`, { type: 'application/zip' });
-  shareOrDownload(zip);
+  const meta = ph.map((x, k) => ({ foto: names[k], ...x.meta }));
+  // repartir en partes por tamaño
+  const partes = []; let cur = [], tam = 0;
+  ph.forEach((x, k) => { if (cur.length && tam + x.blob.size > PARTE_MAX) { partes.push(cur); cur = []; tam = 0; } cur.push(k); tam += x.blob.size; });
+  if (cur.length) partes.push(cur);
+  const total = ph.reduce((a, x) => a + x.blob.size, 0), base = safeName(P.name);
+  toast(`Preparando ${ph.length} fotos (${Math.round(total / 1e6)} MB${partes.length > 1 ? `, en ${partes.length} partes` : ''})…`, 4000);
+  try {
+    for (let pi = 0; pi < partes.length; pi++) {
+      const files = [];
+      for (const k of partes[pi]) files.push({ name: names[k], data: ph[k].blob, crc: self.zipCrc(new Uint8Array(await ph[k].blob.arrayBuffer())) });
+      files.push({ name: 'metadatos.json', data: new TextEncoder().encode(JSON.stringify({ app: 'NubeMóvil', version: APP_VERSION, levantamiento: P.name, parte: pi + 1, partes: partes.length, ajustes, fotos: meta }, null, 1)) });
+      const logTxt = P.lastLog || (res && res.log); if (logTxt && pi === 0) files.push({ name: 'registro_procesado.txt', data: new TextEncoder().encode(logTxt) });
+      const nombre = partes.length > 1 ? `${base}_fotos_parte${pi + 1}de${partes.length}.zip` : `${base}_fotos.zip`;
+      const zip = new File([self.makeZip(files)], nombre, { type: 'application/zip' });
+      if (partes.length === 1 && zip.size < 150e6) { await shareOrDownload(zip); return; }
+      toast(`Guardando parte ${pi + 1} de ${partes.length}…`, 60000);
+      if (self.Nativo?.activo) await self.Nativo.guardar(zip, nombre, 'application/zip');
+      else { download(zip, nombre, 'application/zip'); await new Promise(r => setTimeout(r, 1500)); }
+    }
+    toast(self.Nativo?.activo ? `✅ ${partes.length} archivo(s) .zip en Descargas/NubeMovil. En el PC, «Importar levantamiento» y elige todas las partes a la vez.` : `✅ ${partes.length} archivo(s) .zip descargados.`, 8000);
+  } catch (e) { toast('No se pudo exportar: ' + (e.message || e), 8000); }
 };
 $('#p-rename').onclick = async () => { const n = prompt('Nombre del levantamiento', state.project.name); if (n) { state.project.name = n; await DB.put('projects', state.project); renderProject(); } };
 $('#btn-del-project').onclick = async () => { if (!confirm('¿Borrar el levantamiento con todas sus fotos y su nube?')) return; await DB.deleteProject(state.project.id); state.project = null; go('home'); };
