@@ -2,7 +2,7 @@
 (function (G) {
   'use strict';
   const LA = G.LA, Geo = G.Geo, SfM = G.SfM, Dense = G.Dense;
-  const P = {}; P.VERSION = 'v19';
+  const P = {}; P.VERSION = 'v20';
 
   P.resizeRGBA = (src, w, h, maxDim) => {
     const s = Math.min(1, maxDim / Math.max(w, h));

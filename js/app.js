@@ -1,7 +1,7 @@
 // NubeMóvil – interfaz: proyectos, captura con solape en vivo, procesado y visor 3D.
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/OrbitControls.js';
-const APP_VERSION = 'v19'; // subir junto con sw.js y los VERSION del motor
+const APP_VERSION = 'v20'; // subir junto con sw.js y los VERSION del motor
 
 const $ = (s) => document.querySelector(s);
 const DB = self.DB, Pipeline = self.Pipeline;
@@ -194,13 +194,13 @@ $('#btn-capture').onclick = async () => {
   } catch (e) { toast('No se pudo abrir la cámara: ' + e.message + '. Necesita HTTPS y permiso de cámara.', 5000); go('project'); return; }
   const v = $('#video'); v.srcObject = state.stream; await v.play();
   try { const tr = state.stream.getVideoTracks()[0], cap = tr.getCapabilities ? tr.getCapabilities() : {}; if (cap.zoom) await tr.applyConstraints({ advanced: [{ zoom: cap.zoom.min }] }); } catch (e) { /* opcional */ }
-  setupExposure(); startGPS();
+  setupExposure(); setupFullCapture(); startGPS();
   $('#cap-count').textContent = state.photos.length;
   const last = state.photos[state.photos.length - 1];
   if (last) { await setLiveRef(last.blob); $('#ghost').src = URL.createObjectURL(last.thumb); $('#last-thumb').src = $('#ghost').src; }
   else { await ask({ type: 'live-ref', gray: null }); $('#ghost').removeAttribute('src'); $('#last-thumb').removeAttribute('src'); state.live = null; showOverlap(null); }
   motion.qShot = motion.q ? motion.q.slice() : null;
-  renderAuto();
+  renderAuto(); renderIv();
   layoutOverlay(); state.liveTimer = setInterval(liveTick, 300); state.statsTimer = setInterval(frameStats, 150);
   plotCaptureStart();
 };
@@ -235,7 +235,7 @@ function renderExpoMode() { $('#expo-mode').textContent = expo.auto ? '☀ auto'
 $('#expo-mode').onclick = () => { expo.auto = !expo.auto; state.project.expoManual = !expo.auto; DB.put('projects', state.project); renderExpoMode(); };
 function autoExposure(st) {
   // cambios lentos y con histéresis; congelada mientras el disparo automático está a punto de disparar
-  if (!expo.auto || !expo.ec || Date.now() - expo.lastAdj < 2500) return;
+  if (!expo.auto || !expo.ec || fe.locked || Date.now() - expo.lastAdj < 2500) return;
   if (auto.on && state.live && state.live.inliers >= 20 && st.clip < 0.15) return;
   // Contraluz: si gran parte de la imagen está en sombra, se prioriza ver las sombras y se deja quemar la
   // ventana o el cielo (antes se bajaba la exposición por los quemados y la escena quedaba casi negra).
@@ -282,7 +282,7 @@ function startGPS() {
     }, () => { $('#gps-badge').textContent = 'sin GPS'; }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }); } catch (e) { /* */ }
 }
 function stopCamera() {
-  arStop();
+  arStop(); ivStop(); fe.locked = false; fullCap.ic = null;
   if (state.gpsWatch != null) { navigator.geolocation.clearWatch(state.gpsWatch); state.gpsWatch = null; }
   clearInterval(state.liveTimer); state.liveTimer = null; clearInterval(state.statsTimer); state.statsTimer = null; clearInterval(state.plotTimer); state.plotTimer = null; clearInterval(state.markerTimer); state.markerTimer = null; still.prev = null; still.diffs = []; still.sharp = [];
   if (state.stream) { state.stream.getTracks().forEach(t => t.stop()); state.stream = null; }
@@ -307,8 +307,9 @@ function grabGray(src, sw, sh, max = LIVE) {
   for (let i = 0; i < w * h; i++) g[i] = (d[4*i] * 77 + d[4*i+1] * 150 + d[4*i+2] * 29) >> 8;
   return { gray: g, w, h };
 }
-async function setLiveRef(blob) {
-  const bmp = await createImageBitmap(blob); const g = grabGray(bmp, bmp.width, bmp.height); bmp.close();
+async function setLiveRef(src) {
+  if (src instanceof HTMLCanvasElement) { const g = grabGray(src, src.width, src.height); await ask({ type: 'live-ref', ...g }, [g.gray.buffer]); return; }
+  const bmp = await createImageBitmap(src); const g = grabGray(bmp, bmp.width, bmp.height); bmp.close();
   await ask({ type: 'live-ref', ...g }, [g.gray.buffer]);
 }
 async function liveTick() {
@@ -329,7 +330,7 @@ function renderAuto() {
   $('#auto-toggle').classList.toggle('on', auto.on); $('#auto-box').hidden = !auto.on; $('#shutter').classList.toggle('auto', auto.on);
   document.querySelectorAll('#auto-box [data-step]').forEach(b => b.classList.toggle('sel', b.dataset.step === autoStep()));
 }
-$('#auto-toggle').onclick = () => { auto.on = !auto.on; renderAuto();
+$('#auto-toggle').onclick = () => { auto.on = !auto.on; if (auto.on && iv.on) { ivStop(); iv.on = false; renderIv(); } renderAuto();
   toast(auto.on ? (state.photos.length ? 'Automático: camina y detente; disparará al quedarte quieto' : 'Automático: haz tú la primera foto; luego camina y detente') : 'Disparo manual', 3500); };
 document.querySelectorAll('#auto-box [data-step]').forEach(b => b.onclick = () => { state.project.autoStep = b.dataset.step; DB.put('projects', state.project); renderAuto(); });
 // Disparo automático tolerante: no exige quietud total (en mano siempre hay temblor).
@@ -400,9 +401,10 @@ function drawOverlay() {
   ctx.beginPath(); r.corners.forEach(([x, y], i) => (i ? ctx.lineTo : ctx.moveTo).call(ctx, x * o.width, y * o.height)); ctx.closePath(); ctx.fill(); ctx.stroke();
 }
 let lostArmed = 0;
-$('#shutter').onclick = () => shoot(false);
-async function shoot(force) {
-  if (state.ar) return arShoot();
+$('#shutter').onclick = () => (iv.on ? ivShutter() : shoot(false));
+// o: { hr: foto a resolución completa, plotCount: false = no cuenta como estación de la parcela (fotos 2… de una ráfaga), extra: datos para meta }
+async function shoot(force, o = {}) {
+  if (state.ar) return arShoot(o);
   const v = $('#video'); if (!v.videoWidth) return;
   const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
   c.getContext('2d').drawImage(v, 0, 0);
@@ -418,18 +420,206 @@ async function shoot(force) {
   }
   lostArmed = 0;
   $('#cam-wrap').classList.remove('flash'); void $('#cam-wrap').offsetWidth; $('#cam-wrap').classList.add('flash');
-  const blob = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.93));
   const r = state.live && state.photos.length ? state.live : null;
+  const linked = !r || (r.inliers >= 15 && r.overlap >= 0.15);
   const gpsNow = state.gps && Date.now() - state.gps.t < 10000 ? { ...state.gps } : null;
-  const meta = { source: 'camera', gravity: gravityCam(), gps: gpsNow, overlap: r ? r.overlap : null, inliers: r ? r.inliers : null, parallax: r ? r.parallax : null, shift: r ? r.shift : null, f35: null };
-  meta.plot = self.Plot.onShot(); if (meta.plot) { state.project.plot.state = self.Plot.saveable(); DB.put('projects', state.project); }
-  meta.rotPrev = rotSinceShot(); meta.q = motion.q ? Array.from(motion.q) : null; meta.expo = expo.ec ? expo.val : null; motion.qShot = motion.q ? motion.q.slice() : null;
+  const gravity = gravityCam(), q = motion.q ? Array.from(motion.q) : null, rotPrev = rotSinceShot(), rate = motion.rate != null && Date.now() - (motion.rateT || 0) < 1000 ? Math.round(motion.rate) : null;
+  // foto a resolución completa (ImageCapture) o fotograma del vídeo
+  let blob = o.hr ? await takeFull() : null; const hr = !!blob;
+  if (!blob) blob = await new Promise(res => c.toBlob(res, 'image/jpeg', 0.93));
+  // las fotos completas son las del sensor entero: su focal es la de la cámara nativa (Camera2 en el APK) o la aprendida para ellas
+  const f35 = hr ? (self.Nativo?.camara?.f35 || learnedF35foto() || null) : null;
+  const meta = { source: hr ? 'photo' : 'camera', hr, gravity, gps: gpsNow, overlap: r ? r.overlap : null, inliers: r ? r.inliers : null, parallax: r ? r.parallax : null, shift: r ? r.shift : null, f35, rate, lock: fe.locked || null, ...(o.extra || {}) };
+  meta.plot = o.plotCount === false ? null : self.Plot.onShot(); if (meta.plot) { state.project.plot.state = self.Plot.saveable(); DB.put('projects', state.project); }
+  meta.rotPrev = rotPrev; meta.q = q; meta.expo = expo.ec ? expo.val : null; motion.qShot = motion.q ? motion.q.slice() : null;
   const rec = await addPhoto(blob, meta);
+  if (hr && state.photos.length > 1 && (rec.meta.w > rec.meta.h) !== (state.photos[0].meta.w > state.photos[0].meta.h))
+    toast('⚠️ La foto completa salió con otra orientación que la primera: bloquea la rotación de la pantalla.', 4500);
   $('#cap-count').textContent = state.photos.length;
   const url = URL.createObjectURL(rec.thumb); $('#ghost').src = url; $('#last-thumb').src = url;
   state.live = null; hist.length = 0; shown.cls = null; drawOverlay();
-  await setLiveRef(blob);
+  await setLiveRef(c); // referencia del solape en vivo: el fotograma de vídeo (mismo encuadre que la vista previa)
   if (navigator.vibrate) navigator.vibrate(30);
+  return { linked, hr };
+}
+
+// ---------- foto a resolución completa, foco y exposición fijos ----------
+// ImageCapture.takePhoto() da la foto del sensor entero (Chrome Android y la WebView del APK). Si falla, se usa el vídeo.
+const fullCap = { ic: null, settings: null, label: '', fails: 0 };
+async function setupFullCapture() {
+  fullCap.ic = null; fullCap.label = ''; fullCap.fails = 0;
+  if (typeof ImageCapture === 'undefined' || !state.stream) return renderIv();
+  try {
+    const ic = new ImageCapture(state.stream.getVideoTracks()[0]), pc = await ic.getPhotoCapabilities(), st = {};
+    if (pc.imageWidth && pc.imageWidth.max) { st.imageWidth = pc.imageWidth.max; st.imageHeight = pc.imageHeight.max; fullCap.label = `${pc.imageWidth.max}×${pc.imageHeight.max}`; }
+    if (pc.fillLightMode && pc.fillLightMode.includes('off')) st.fillLightMode = 'off'; // nunca flash
+    fullCap.ic = ic; fullCap.settings = st;
+  } catch (e) { fullCap.ic = null; }
+  renderIv();
+}
+async function takeFull() {
+  if (!fullCap.ic) return null;
+  try { const b = await fullCap.ic.takePhoto(fullCap.settings); fullCap.fails = 0; if (fe.locked) fe.reapply(); return b; }
+  catch (e) {
+    if (++fullCap.fails >= 2) { fullCap.ic = null; renderIv(); toast('Este móvil no deja hacer fotos a resolución completa desde la app: se sigue con la imagen de vídeo.', 5000); }
+    return null;
+  }
+}
+// Fijar foco, exposición y balance de blancos en los valores actuales (constraints de Image Capture; Chrome Android).
+const fe = { locked: false, adv: null, reapply: () => { const tr = state.stream && state.stream.getVideoTracks()[0]; if (tr && fe.adv) tr.applyConstraints({ advanced: [fe.adv] }).catch(() => {}); } };
+async function lockFE(on) {
+  const tr = state.stream && state.stream.getVideoTracks()[0]; if (!tr || !tr.getCapabilities) { toast('Este navegador no deja fijar el foco ni la exposición.'); return; }
+  const cap = tr.getCapabilities(), cur = tr.getSettings ? tr.getSettings() : {}, adv = {}, got = [];
+  const has = (k, m) => Array.isArray(cap[k]) && cap[k].includes(m);
+  if (on) {
+    if (has('focusMode', 'manual')) { adv.focusMode = 'manual'; if (cap.focusDistance && cur.focusDistance != null) adv.focusDistance = cur.focusDistance; got.push('foco'); }
+    else if (has('focusMode', 'single-shot')) { adv.focusMode = 'single-shot'; got.push('foco'); }
+    if (has('exposureMode', 'manual')) { adv.exposureMode = 'manual'; if (cap.exposureTime && cur.exposureTime) adv.exposureTime = cur.exposureTime; got.push('exposición'); }
+    if (has('whiteBalanceMode', 'manual')) { adv.whiteBalanceMode = 'manual'; if (cap.colorTemperature && cur.colorTemperature) adv.colorTemperature = cur.colorTemperature; got.push('color'); }
+    if (!got.length) { toast('La cámara de este móvil no deja fijar foco ni exposición desde la app.', 4500); return; }
+  } else for (const k of ['focusMode', 'exposureMode', 'whiteBalanceMode']) if (has(k, 'continuous')) adv[k] = 'continuous';
+  try { await tr.applyConstraints({ advanced: [adv] }); }
+  catch (e) { toast('No se pudo ' + (on ? 'fijar' : 'liberar') + ': ' + (e.message || e), 4000); return; }
+  fe.locked = on; fe.adv = on ? adv : null;
+  toast(on ? `🔒 Fijado: ${got.join(', ')}. Desbloquea si cambia mucho la luz.` : 'Foco y exposición automáticos', 3500);
+  renderIv();
+}
+
+// ---------- disparo por intervalos y ráfaga por estación ----------
+// Continuo: una foto cada X s mientras camina o con el móvil en una pértiga (se dispara en el instante más quieto
+// dentro de una ventana de 0,6 s). En modo parcela no dispara hasta haber avanzado medio paso.
+// Ráfaga: en cada estación, N fotos desplazando el móvil entre ellas (paso lateral, pértiga o cruz): girar desde
+// el mismo sitio no da paralaje. Cada foto se dispara al detectar que el móvil se ha movido y vuelve a estar quieto.
+const iv = { on: false, running: false, busy: false, timer: null, next: 0, b: null, station: 0, audio: null, wake: null, lastWarn: 0 };
+const PATRONES = {
+  lado: (k) => 'Desplázate unos 30 cm a la derecha sin girar el móvil',
+  pertiga: (k) => 'Sube la pértiga un tramo (40–50 cm) sin girarla',
+  cruz: (k) => ['', 'Desplaza el móvil 30 cm a la izquierda', 'Desplázalo 60 cm a la derecha (pasa del centro)', 'Vuelve al centro y súbelo 30 cm', 'Bájalo 60 cm'][k] || 'Desplázalo otros 30 cm a la derecha',
+};
+function ivCfg() { return Object.assign({ s: 1.5, mode: 'cont', n: 5, pat: 'lado', hr: false }, (state.project && state.project.interval) || {}); }
+function ivSet(k, v) { state.project.interval = { ...ivCfg(), [k]: v }; DB.put('projects', state.project); renderIv(); }
+function renderIv() {
+  const c = ivCfg(), burst = c.mode === 'burst';
+  $('#int-toggle').classList.toggle('on', iv.on); $('#int-box').hidden = !iv.on;
+  $('#int-mode').value = c.mode; $('#int-s').value = String(c.s); $('#int-n').value = String(c.n); $('#int-pat').value = c.pat;
+  $('#int-s').hidden = burst; $('#int-burst-opts').hidden = !burst;
+  const ar = !!state.ar;
+  $('#int-hr').checked = !!c.hr && !!fullCap.ic; $('#int-hr').disabled = !fullCap.ic;
+  $('#int-hr').parentElement.hidden = ar; $('#int-lock').hidden = ar;
+  $('#int-hr-txt').textContent = fullCap.ic ? `Resolución completa${fullCap.label ? ' (' + fullCap.label + ')' : ''}` : 'Resolución completa (no disponible)';
+  $('#int-lock').textContent = fe.locked ? '🔓 Liberar foco y exposición' : '🔒 Fijar foco y exposición'; $('#int-lock').classList.toggle('on', fe.locked);
+  $('#shutter').classList.toggle('run', iv.running);
+  if (iv.on && !iv.running) ivState(burst ? `Toca el disparador en cada estación: ${c.n} fotos ${({ lado: 'con pasos laterales', pertiga: 'subiendo la pértiga', cruz: 'en cruz' })[c.pat]}.` : `Toca el disparador para empezar (una foto cada ${String(c.s).replace('.', ',')} s) y otra vez para parar.`);
+  if (!iv.running) $('#int-big').hidden = true;
+}
+function ivState(t, cls = '') { const el = $('#int-state'); el.textContent = t; el.className = cls; }
+function ivBig(t, cls = '') { const el = $('#int-big'); el.hidden = !t; el.textContent = t || ''; el.className = cls; }
+$('#int-toggle').onclick = () => {
+  iv.on = !iv.on;
+  if (!iv.on) ivStop(); else if (auto.on) { auto.on = false; renderAuto(); }
+  renderIv();
+};
+$('#int-mode').onchange = (e) => { ivStop(); ivSet('mode', e.target.value); };
+$('#int-s').onchange = (e) => ivSet('s', parseFloat(e.target.value));
+$('#int-n').onchange = (e) => ivSet('n', parseInt(e.target.value, 10));
+$('#int-pat').onchange = (e) => ivSet('pat', e.target.value);
+$('#int-hr').onchange = (e) => {
+  const on = e.target.checked, other = state.photos.some(x => !!x.meta.hr !== on && x.meta.source !== 'import');
+  if (other) toast(`⚠️ Este levantamiento ya tiene fotos ${on ? 'de vídeo' : 'a resolución completa'}: no conviene mezclarlas (otra focal). Mejor un levantamiento nuevo.`, 5500);
+  ivSet('hr', on);
+};
+$('#int-lock').onclick = () => lockFE(!fe.locked);
+
+// pitidos: agudo = foto, doble = muévete a la siguiente posición, grave = problema, triple = estación terminada
+function beep(kind) {
+  try {
+    const A = iv.audio || (iv.audio = new (window.AudioContext || window.webkitAudioContext)()); if (A.state === 'suspended') A.resume();
+    const seq = { shot: [[1760, 0.06]], move: [[1175, 0.08], [1175, 0.08]], bad: [[330, 0.3]], done: [[1568, 0.1], [1976, 0.1], [2349, 0.18]] }[kind] || [];
+    let t = A.currentTime + 0.01;
+    for (const [f, d] of seq) { const o = A.createOscillator(), g = A.createGain(); o.frequency.value = f; g.gain.setValueAtTime(0.25, t); g.gain.exponentialRampToValueAtTime(0.001, t + d); o.connect(g).connect(A.destination); o.start(t); o.stop(t + d); t += d + 0.07; }
+  } catch (e) { /* sin audio */ }
+}
+const gyroCalm = (lim) => motion.rate == null || Date.now() - (motion.rateT || 0) > 1000 || motion.rate < lim;
+async function ivShot(o) {
+  iv.busy = true;
+  try {
+    const r = await shoot(true, { hr: !!ivCfg().hr && !state.ar, ...o });
+    if (!r) return null;
+    if (r.linked) beep('shot');
+    else { beep('bad'); if (navigator.vibrate) navigator.vibrate([80, 60, 80]); }
+    return r;
+  } finally { iv.busy = false; }
+}
+async function ivStart() {
+  const c = ivCfg(); iv.running = true;
+  try { iv.wake = await navigator.wakeLock?.request('screen'); } catch (e) { iv.wake = null; }
+  beep(''); // desbloquea el audio con el toque
+  if (c.mode === 'burst') { iv.station++; iv.b = { k: 0, n: c.n, pat: c.pat, lastT: 0, start: Date.now(), plotFirst: true }; }
+  else iv.next = Date.now() + 300;
+  clearInterval(iv.timer); iv.timer = setInterval(ivTick, 80);
+  renderIv();
+}
+function ivStop() {
+  clearInterval(iv.timer); iv.timer = null; iv.running = false; iv.b = null;
+  try { iv.wake && iv.wake.release(); } catch (e) { /* */ } iv.wake = null;
+  if ($('#int-big')) { $('#int-big').hidden = true; $('#shutter').classList.remove('run'); }
+}
+async function ivShutter() {
+  if (iv.busy) return;
+  if (iv.running) {
+    if (iv.b) { // ráfaga: un toque durante la espera dispara ya la foto que toca
+      const b = iv.b, first = b.k === 0; b.k++; b.lastT = Date.now(); const r = await ivShot({ plotCount: first, extra: { burst: { station: iv.station, k: b.k, n: b.n, pat: b.pat } } });
+      return ivBurstAfter(r);
+    }
+    ivStop(); ivState(`Parado. ${state.photos.length} fotos en total.`); renderIv(); return;
+  }
+  await ivStart();
+}
+function ivBurstAfter(r) {
+  const b = iv.b; if (!b) return;
+  if (b.k >= b.n) {
+    beep('done'); if (navigator.vibrate) navigator.vibrate([40, 60, 40, 60, 40]);
+    ivStop(); renderIv();
+    ivState(`Estación ${iv.station} terminada (${b.n} fotos). Ve a la siguiente estación y toca el disparador.`, '');
+    return;
+  }
+  beep('move'); b.lastT = Date.now(); b.moved = false;
+  ivBig(`${b.k + 1}/${b.n} · ${PATRONES[b.pat](b.k)}`);
+}
+async function ivTick() {
+  if (!iv.running || iv.busy) return;
+  const now = Date.now(), c = ivCfg();
+  if (iv.b) { // ---- ráfaga por estación ----
+    const b = iv.b;
+    if (b.k === 0) { // primera foto en cuanto el móvil esté quieto (máx. 1 s)
+      if (!gyroCalm(15) && now - b.start < 1000) { ivBig('Quieto…'); return; }
+      b.k = 1; b.lastT = now; const r = await ivShot({ plotCount: true, extra: { burst: { station: iv.station, k: 1, n: b.n, pat: b.pat } } });
+      return ivBurstAfter(r);
+    }
+    // ¿se ha desplazado? sensores de movimiento o paralaje medido en vivo respecto a la foto anterior
+    const sensor = motion.rateT && now - motion.rateT < 1000;
+    if ((motion.lastMove || 0) > b.lastT + 250 || (state.live && state.live.parallax >= 1.2)) b.moved = true;
+    const el = now - b.lastT, quiet = now - Math.max(motion.lastMove || 0, b.lastT);
+    let ready;
+    if (!sensor && !state.live) ready = el >= Math.max(2, c.s) * 1000; // sin sensores ni solape en vivo: por tiempo
+    else ready = b.moved && el >= 700 && (quiet >= 400 || (el >= 2500 && gyroCalm(30))); // en pértiga nunca está del todo quieto
+    if (!ready) {
+      if (!b.moved && el > 5000 && now - iv.lastWarn > 5000) { iv.lastWarn = now; beep('move'); }
+      ivBig(`${b.k + 1}/${b.n} · ${PATRONES[b.pat](b.k)}${b.moved ? ' · quieto…' : ''}`, b.moved ? 'go' : '');
+      return;
+    }
+    b.k++; const r = await ivShot({ plotCount: false, extra: { burst: { station: iv.station, k: b.k, n: b.n, pat: b.pat } } });
+    return ivBurstAfter(r);
+  }
+  // ---- continuo ----
+  const left = iv.next - now;
+  const fr = self.Plot.stepFrac();
+  if (left > 0) { ivState(`● Grabando: ${state.photos.length} fotos · siguiente en ${(left / 1000).toFixed(1).replace('.', ',')} s${fr != null && fr > 1.5 ? ' · ⚠️ vas rápido para la parcela: camina más despacio' : ''}`, fr != null && fr > 1.5 ? 'warn' : ''); return; }
+  if (fr != null && fr < 0.5) { ivState(`● En espera: avanza en la vuelta (${Math.round(fr * 100)} % del paso)`, 'warn'); return; }
+  if (!gyroCalm(25) && -left < 600) return; // espera un instante más quieto (menos trepidación)
+  const t0 = Date.now(); const r = await ivShot({ extra: { interval: c.s } });
+  iv.next = Math.max(t0 + c.s * 1000, Date.now() + 150);
+  if (r && !r.linked && now - iv.lastWarn > 3000) { iv.lastWarn = now; ivState('⚠️ Sin solape con la foto anterior: camina más despacio o baja el intervalo', 'bad'); }
 }
 
 // ---------- procesado ----------
@@ -453,8 +643,8 @@ $('#btn-run').onclick = async () => {
   p.markerCm = parseFloat($('#opt-marker').value) || null; p.f35 = parseFloat($('#opt-f35').value) || null; p.loop = $('#opt-loop').checked;
   await DB.put('projects', p);
   const q = { fast: { featDim: 960, denseDim: 480, nfeat: 2500 }, normal: { featDim: 1280, denseDim: 640, nfeat: 4000 }, high: { featDim: 1600, denseDim: 960, nfeat: 6000, maxDisp: 192 } }[$('#opt-quality').value];
-  const allCam = state.photos.every(x => x.meta.source === 'camera');
-  const f35 = p.f35 || state.photos.find(x => x.meta.f35)?.meta.f35 || (allCam ? learnedF35() : null) || null;
+  const allCam = state.photos.every(x => x.meta.source === 'camera'), allFull = state.photos.every(x => x.meta.source === 'photo');
+  const f35 = p.f35 || state.photos.find(x => x.meta.f35)?.meta.f35 || (allCam ? learnedF35() : allFull ? learnedF35foto() : null) || null;
   const opts = { ...q, f35, markerSize: p.markerCm ? p.markerCm / 100 : null, loop: p.loop, dense: $('#opt-dense').checked };
   $('#proc-settings').hidden = true; $('#proc-run').hidden = false; $('#proc-log').textContent = ''; procStart = Date.now();
   let wake = null; try { wake = await navigator.wakeLock?.request('screen'); } catch (e) { /* opcional */ }
@@ -473,6 +663,12 @@ $('#btn-run').onclick = async () => {
     const f35 = res.K.f * 43.27 / Math.hypot(res.K.w, res.K.h), prev = learnedF35();
     const v = prev ? 0.5 * prev + 0.5 * f35 : f35;
     if (v > 10 && v < 80) { localStorage.setItem('nubemovil.f35cam', v.toFixed(1)); showCalib(); }
+  }
+  // igual para las fotos a resolución completa sin focal conocida (navegador, sin datos de Camera2)
+  if (state.photos.every(x => x.meta.source === 'photo' && !x.meta.f35) && !p.f35 && res.K && res.nReg >= Math.max(8, 0.7 * photos.length)) {
+    const f35 = res.K.f * 43.27 / Math.hypot(res.K.w, res.K.h), prev = learnedF35foto();
+    const v = prev ? 0.5 * prev + 0.5 * f35 : f35;
+    if (v > 10 && v < 80) localStorage.setItem('nubemovil.f35foto', v.toFixed(1));
   }
   onProgress({ msg: `✅ ${n.toLocaleString('es-ES')} puntos · ${res.nReg}/${photos.length} fotos usadas` + (res.scaled ? (res.scaleInfo && res.scaleInfo.source === 'arcore' ? ' · escala por ARCore' : ' · escala por marcador') : ' · sin escala (usa 📏 en el visor)'), t: (Date.now() - procStart) / 1000, frac: 1 });
   openViewer();
@@ -630,6 +826,7 @@ renderHome();
 // así que no sirve calibrar con una foto normal: se guarda la focal que estima el ajuste de haces en cada
 // levantamiento correcto y se usa como valor inicial en los siguientes.
 function learnedF35() { const v = parseFloat(localStorage.getItem('nubemovil.f35cam')); return v > 0 ? v : null; }
+function learnedF35foto() { const v = parseFloat(localStorage.getItem('nubemovil.f35foto')); return v > 0 ? v : null; }
 function showCalib() {
   const v = learnedF35();
   $('#calib-status').textContent = v ? `Focal de la cámara aprendida: ${v} mm eq. (se afina en cada levantamiento)` : 'La focal de la cámara se aprenderá sola en el primer levantamiento que salga bien.';
@@ -739,7 +936,7 @@ async function arCaptureStart() {
   startGPS(); $('#cap-count').textContent = state.photos.length;
   const last = state.photos[state.photos.length - 1]; if (last) $('#last-thumb').src = URL.createObjectURL(last.thumb); else $('#last-thumb').removeAttribute('src');
   state.live = null; $('#ov-fill').style.width = '0%'; $('#ov-text').textContent = 'ARCore: iniciando…';
-  renderAuto(); plotCaptureStart(); Plot.setARMode(true, 'Iniciando seguimiento');
+  renderAuto(); renderIv(); plotCaptureStart(); Plot.setARMode(true, 'Iniciando seguimiento');
   $('#plot-center').hidden = false;
   state.arTimer = setInterval(arTick, 100);
   return true;
@@ -779,8 +976,8 @@ $('#plot-center').onclick = async () => {
   try { await self.Nativo.ar.centro(); if (navigator.vibrate) navigator.vibrate(40); toast('Centro marcado. Aléjate hasta la primera vuelta mirando al jalón.', 4000); }
   catch (e) { toast(e.message || String(e), 5000); }
 };
-async function arShoot() {
-  if (!state.ar || state.ar.shooting) return; state.ar.shooting = true;
+async function arShoot(o = {}) {
+  if (!state.ar || state.ar.shooting) return null; state.ar.shooting = true;
   try {
     $('#cam-wrap').classList.remove('flash'); void $('#cam-wrap').offsetWidth; $('#cam-wrap').classList.add('flash');
     const f = await self.Nativo.ar.foto();
@@ -788,13 +985,14 @@ async function arShoot() {
     const p = f.pose || {};
     const gpsNow = state.gps && Date.now() - state.gps.t < 10000 ? { ...state.gps } : null;
     const meta = { source: 'arcore', gravity: p.gravedad || gravityCam(), gps: gpsNow, overlap: null, inliers: null, parallax: null, shift: null, f35: f.f35 || null,
-      ar: { track: f.track, centro: !!p.centro, pos: p.dx != null ? [p.dx, p.dy, p.dz] : null, q: p.q || null, K: [f.fx, f.fy, f.cx, f.cy] } };
-    meta.plot = Plot.onShot(); if (meta.plot) { state.project.plot.state = Plot.saveable(); DB.put('projects', state.project); }
+      ar: { track: f.track, centro: !!p.centro, pos: p.dx != null ? [p.dx, p.dy, p.dz] : null, q: p.q || null, K: [f.fx, f.fy, f.cx, f.cy] }, ...(o.extra || {}) };
+    meta.plot = o.plotCount === false ? null : Plot.onShot(); if (meta.plot) { state.project.plot.state = Plot.saveable(); DB.put('projects', state.project); }
     meta.rotPrev = rotSinceShot(); meta.q = motion.q ? Array.from(motion.q) : null; meta.expo = null; motion.qShot = motion.q ? motion.q.slice() : null;
     const rec = await addPhoto(f.blob, meta);
     $('#cap-count').textContent = state.photos.length; $('#last-thumb').src = URL.createObjectURL(rec.thumb);
     if (navigator.vibrate) navigator.vibrate(30);
-  } catch (e) { toast('No se pudo hacer la foto: ' + (e.message || e), 4000); }
+    return { linked: true, hr: false };
+  } catch (e) { toast('No se pudo hacer la foto: ' + (e.message || e), 4000); return null; }
   finally { if (state.ar) state.ar.shooting = false; }
 }
 // Si se pierde el seguimiento y hay marcador en el jalón, se mide la distancia con el marcador sobre la imagen de ARCore

@@ -419,6 +419,6 @@
     return res;
   };
 
-  SfM.VERSION = 'v19';
+  SfM.VERSION = 'v20';
   G.SfM = SfM;
 })(typeof self !== 'undefined' ? self : globalThis);

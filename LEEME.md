@@ -111,6 +111,13 @@ Pulsa **A** en la pantalla de cámara. Haz tú la primera foto y después **cami
 - Si estás quieto pero aún no te has desplazado lo suficiente, no dispara.
 - Si el navegador no da acceso a los sensores (por ejemplo, porque se ha denegado el permiso en iPhone), dispara al alcanzar el paso elegido.
 
+## Disparo por intervalos y ráfaga por estación (botón ⏱)
+
+- **Continuo:** el disparador arranca y para una foto cada 0,5 / 1 / 1,5 / 2 / 3 / 5 s, para ir caminando o con el móvil en una pértiga. Dispara en el instante más quieto de una ventana de 0,6 s (menos trepidación). Pitido agudo = foto; pitido grave + vibración = esa foto no solapa con la anterior (camina más despacio o baja el intervalo). En modo parcela no dispara hasta haber avanzado medio paso en la vuelta y avisa si vas demasiado rápido.
+- **Ráfaga por estación:** un toque en cada estación hace 3, 5 o 7 fotos. Entre foto y foto hay que **desplazar** el móvil (pasos laterales de ~30 cm, subir la pértiga un tramo o en cruz): girar desde el mismo sitio no da paralaje. Cada foto se dispara sola al notar movimiento y luego quietud (sensores de movimiento o paralaje medido en vivo); en pértiga, que nunca está quieta del todo, dispara a los 2,5 s si el giro es pequeño. Un toque durante la espera dispara ya. En modo parcela solo la primera foto de la ráfaga cuenta como estación.
+- **🔒 Fijar foco y exposición:** congela foco, exposición y balance de blancos en los valores actuales (constraints de Image Capture; Chrome Android y la WebView del APK; en iPhone no).
+- **Resolución completa:** `ImageCapture.takePhoto()` (sensor entero) en vez del fotograma de vídeo; focal de Camera2 en el APK o aprendida aparte para estas fotos. Ocupa 4–6 MB por foto y la app reduce a 1.280–1.600 px al procesar: la ganancia es sobre todo para exportar a otros programas. No mezclar con fotos de vídeo en el mismo levantamiento. Con ARCore (parcela en el APK) no aplica: las fotos son las de ARCore.
+
 ## Georreferenciación (GPS)
 
 - Al capturar, la app guarda la posición GPS de cada foto. En la pantalla de cámara se muestra «GPS ±x m». En las fotos importadas, el GPS se lee del EXIF.

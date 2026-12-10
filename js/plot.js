@@ -107,6 +107,12 @@
     return Math.abs(t) >= 0.85 * dd && Math.abs(t) <= 1.4 * dd && (!S.sign || Math.sign(t) === S.sign);
   };
 
+  // Fracción del paso planeado avanzada desde la última foto (para el disparo por intervalos); null si no se puede medir
+  Plot.stepFrac = () => {
+    if (!S.on || S.phase !== 'ring' || !S.shots) return null;
+    const t = turned(); return t == null ? null : Math.abs(t) / shotDeg();
+  };
+
   Plot.onShot = () => {
     if (!S.on) return null;
     const meta = { ring: S.ring, phase: S.phase, yaw: S.yaw, elev: S.elev, tier: S.phase === 'ring' ? S.sub : null };
