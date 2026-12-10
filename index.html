@@ -23,10 +23,11 @@
   <div class="row small">
     <a href="markers.html" class="btn ghost">🖨️ Imprimir marcadores de escala</a>
     <button id="btn-help" class="ghost">❓ Cómo capturar</button>
+    <label class="btn ghost" title="Un .zip de «Exportar fotos», por ejemplo para calcular en el PC">📦 Importar levantamiento (.zip)<input id="zip-import" type="file" accept=".zip,application/zip" hidden></label>
   </div>
   <p class="foot" id="calib-status"></p>
   <p class="foot" id="engine-status">Cargando motor de cálculo…</p>
-  <p class="foot version" id="app-version">NubeMóvil v20</p>
+  <p class="foot version" id="app-version">NubeMóvil v21</p>
 </section>
 
 <!-- Proyecto -->
@@ -102,9 +103,13 @@
         <option value="fast">Rápida (vista previa)</option>
         <option value="normal" selected>Normal</option>
         <option value="high">Alta (lenta)</option>
+        <option value="max">Máxima (para PC: más detalle, muy lenta y mucha memoria)</option>
       </select></label>
     <label>Lado del marcador impreso (cm, parte negra) <input id="opt-marker" type="number" inputmode="decimal" step="0.1" min="0" placeholder="vacío = sin marcador"></label>
     <label>Focal equivalente 35 mm <input id="opt-f35" type="number" inputmode="decimal" step="0.5" min="10" max="200" placeholder="auto (aprendida, EXIF o 26)"></label>
+    <label id="opt-every-box">Fotos a usar
+      <select id="opt-every"><option value="1">Todas</option><option value="2">1 de cada 2</option><option value="3">1 de cada 3</option></select>
+      <small id="opt-every-hint"></small></label>
     <label class="check"><input id="opt-loop" type="checkbox"> Recorrido cerrado (la última foto vuelve a ver la primera)</label>
     <label class="check"><input id="opt-dense" type="checkbox" checked> Nube densa (si no, solo puntos dispersos)</label>
     <button id="btn-run" class="primary">Empezar</button>
@@ -152,6 +157,7 @@
     <li><b>Ráfaga por estación (⏱ → 📸):</b> en cada estación tocas el disparador y la app hace 3, 5 o 7 fotos, pero <b>entre foto y foto tienes que desplazar el móvil</b> (paso lateral de unos 30 cm o subir la pértiga un tramo): girar desde el mismo sitio no da profundidad. Dispara sola al notar que te has movido y vuelto a quedarte quieto. Las fotos de la ráfaga además enlazan bien una estación con la siguiente.</li>
     <li><b>🔒 Fijar foco y exposición:</b> apunta a la zona de interés a la distancia típica y tócalo; así todas las fotos salen con el mismo foco, brillo y color. Desbloquéalo si cambia mucho la luz.</li>
     <li><b>Resolución completa:</b> foto de todo el sensor en vez de la imagen de vídeo. Ocupa mucho más (4–6 MB por foto) y cada foto tarda algo más; la app reduce igualmente a 1.280–1.600 px al procesar, así que la ganancia es sobre todo para exportar las fotos a otros programas. No mezcles fotos de vídeo y de resolución completa en el mismo levantamiento.</li>
+    <li><b>Calcular en el PC:</b> con cientos de fotos es mucho más rápido. En el móvil, «📤 Exportar fotos»; en el PC abre esta misma web en Chrome y usa «📦 Importar levantamiento (.zip)» en la pantalla de inicio: se recupera el orden y los datos de sensores, GPS y ARCore.</li>
     <li><b>Misma orientación</b> (todas en vertical o todas en horizontal) y sin zoom.</li>
     <li><b>Escala:</b> coloca uno o varios marcadores impresos en la escena (planos, bien visibles en varias fotos) e indica su lado al procesar. También puedes escalar después marcando dos puntos de distancia conocida.</li>
     <li><b>Recorridos largos:</b> camina de forma continua; para cerrar una vuelta, termina viendo lo mismo que al principio y marca «recorrido cerrado».</li>

@@ -89,3 +89,4 @@ body:has(#int-box:not([hidden])) #plot-hud { bottom:calc(max(18px, env(safe-area
 html:has(body.ar), body.ar, body.ar #v-capture, body.ar #cam-wrap { background:transparent !important; }
 body.ar #video, body.ar #ghost, body.ar #overlay, body.ar #ghost-toggle, body.ar #expo-mode, body.ar #expo-box, body.ar #clip-warn { display:none !important; }
 #plot-center { font-weight:600; }
+#opt-every-box[hidden] { display:none !important; } #opt-every-hint { display:block; opacity:.75; font-weight:normal; }

@@ -168,6 +168,6 @@
     return Math.acos(Math.min(1, Math.max(-1, LA.dot(a, b))));
   };
 
-  Geo.VERSION = 'v20';
+  Geo.VERSION = 'v21';
   G.Geo = Geo;
 })(typeof self !== 'undefined' ? self : globalThis);

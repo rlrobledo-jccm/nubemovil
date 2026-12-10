@@ -1,7 +1,7 @@
 // NubeMóvil – interfaz: proyectos, captura con solape en vivo, procesado y visor 3D.
 import * as THREE from 'three';
 import { OrbitControls } from '../vendor/OrbitControls.js';
-const APP_VERSION = 'v20'; // subir junto con sw.js y los VERSION del motor
+const APP_VERSION = 'v21'; // subir junto con sw.js y los VERSION del motor
 
 const $ = (s) => document.querySelector(s);
 const DB = self.DB, Pipeline = self.Pipeline;
@@ -75,6 +75,36 @@ $('#btn-new-plot').onclick = async () => {
   await openProject(id); state.plotNew = true; $('#btn-plot').onclick();
 };
 $('#btn-help').onclick = () => $('#help').showModal();
+// Importar un levantamiento exportado («Exportar fotos»): pensado para calcular en el PC, con más memoria y más rápido.
+// Recupera el orden, los datos de sensores (giro, GPS, ARCore) y los ajustes de la parcela de metadatos.json.
+$('#zip-import').onchange = async (e) => {
+  const file = e.target.files[0]; e.target.value = ''; if (!file) return;
+  try {
+    const ents = await self.readZip(file);
+    const mj = ents.find(x => /(^|\/)metadatos\.json$/.test(x.name));
+    const md = mj ? JSON.parse(await (await mj.blob()).text()) : null;
+    const imgs = ents.filter(x => /\.jpe?g$/i.test(x.name));
+    if (!imgs.length) throw new Error('El .zip no tiene fotos .jpg');
+    const byName = new Map(imgs.map(x => [x.name.split('/').pop(), x]));
+    const order = md && md.fotos ? md.fotos.map(m => ({ ent: byName.get(m.foto), meta: m })).filter(x => x.ent)
+      : imgs.sort((a, b) => a.name.localeCompare(b.name, 'es', { numeric: true })).map(ent => ({ ent, meta: null }));
+    const aj = (md && md.ajustes) || {};
+    const proj = { name: (md && md.levantamiento) || file.name.replace(/(_fotos)?\.zip$/i, ''), created: Date.now(), nPhotos: 0, imported: true };
+    for (const k of ['plot', 'f35', 'markerCm', 'loop', 'interval']) if (aj[k] != null) proj[k] = aj[k];
+    const id = await DB.put('projects', proj); proj.id = id;
+    state.project = proj; state.photos = [];
+    for (let i = 0; i < order.length; i++) {
+      const { ent, meta } = order[i], blob = new Blob([await ent.blob()], { type: 'image/jpeg' });
+      let m = meta ? { ...meta } : null;
+      if (m) { delete m.foto; delete m.w; delete m.h; }
+      else { const ex = await self.readExifFocal(blob); m = { source: 'import', name: ent.name, f35: ex.f35 || null, gps: ex.gps || null }; }
+      await addPhoto(blob, m);
+      if (i % 10 === 0) toast(`Importando ${i + 1}/${order.length} fotos…`, 4000);
+    }
+    toast(`Importadas ${order.length} fotos${md ? ' con sus datos de la app' : ''}.`, 4000);
+    await openProject(id);
+  } catch (err) { toast('No se pudo importar: ' + (err.message || err), 6000); renderHome(); }
+};
 
 // ---------- proyecto ----------
 async function openProject(id) { state.project = await DB.get('projects', id); go('project'); }
@@ -100,6 +130,7 @@ async function renderProject() {
     f.querySelector('.del').onclick = async () => { if (!confirm(`¿Borrar la foto ${k + 1}?`)) return; await DB.del('photos', ph.id); await reindex(); renderProject(); };
     grid.appendChild(f);
   });
+  checkCrashedRun();
 }
 async function reindex() {
   const ph = await DB.photos(state.project.id);
@@ -115,13 +146,14 @@ async function shareOrDownload(file) {
 $('#btn-export-photos').onclick = async () => {
   const ph = await DB.photos(state.project.id); if (!ph.length) { toast('No hay fotos.'); return; }
   toast(`Preparando ${ph.length} fotos…`);
-  const files = [], meta = [];
+  const files = [], meta = [], pad = Math.max(2, String(ph.length).length);
   for (const [k, x] of ph.entries()) {
-    const name = `foto_${String(k + 1).padStart(2, '0')}.jpg`;
-    files.push({ name, data: new Uint8Array(await x.blob.arrayBuffer()) }); meta.push({ foto: name, ...x.meta });
+    const name = `foto_${String(k + 1).padStart(pad, '0')}.jpg`;
+    files.push({ name, data: x.blob, crc: self.zipCrc(new Uint8Array(await x.blob.arrayBuffer())) }); meta.push({ foto: name, ...x.meta });
   }
-  const res = await DB.get('results', state.project.id);
-  files.push({ name: 'metadatos.json', data: new TextEncoder().encode(JSON.stringify({ levantamiento: state.project.name, fotos: meta }, null, 1)) });
+  const res = await DB.get('results', state.project.id), P = state.project;
+  const ajustes = { plot: P.plot || null, f35: P.f35 || null, markerCm: P.markerCm || null, loop: !!P.loop, interval: P.interval || null, created: P.created };
+  files.push({ name: 'metadatos.json', data: new TextEncoder().encode(JSON.stringify({ app: 'NubeMóvil', version: APP_VERSION, levantamiento: P.name, ajustes, fotos: meta }, null, 1)) });
   const logTxt = state.project.lastLog || (res && res.log); if (logTxt) files.push({ name: 'registro_procesado.txt', data: new TextEncoder().encode(logTxt) });
   const zip = new File([self.makeZip(files)], `${safeName(state.project.name)}_fotos.zip`, { type: 'application/zip' });
   shareOrDownload(zip);
@@ -138,7 +170,7 @@ async function makeThumb(blob, max = 240) {
 async function addPhoto(blob, meta) {
   const idx = state.photos.length;
   const { thumb, w, h } = await makeThumb(blob);
-  const rec = { projectId: state.project.id, idx, blob, thumb, meta: { ...meta, w, h, time: Date.now() } };
+  const rec = { projectId: state.project.id, idx, blob, thumb, meta: { ...meta, w, h, time: meta.time || Date.now() } };
   rec.id = await DB.put('photos', rec); state.photos.push(rec);
   state.project.nPhotos = state.photos.length; await DB.put('projects', state.project);
   return rec;
@@ -630,33 +662,62 @@ $('#btn-process').onclick = () => {
   // modo parcela sin ARCore: el marcador del jalón sirve también para la escala de la nube
   const plotMarker = p.plot && p.plot.plan.markerCm && !state.photos.some(x => x.meta.ar && x.meta.ar.pos) ? p.plot.plan.markerCm : '';
   $('#opt-marker').value = p.markerCm || plotMarker; $('#opt-f35').value = p.f35 || ''; $('#opt-loop').checked = !!p.loop;
+  // levantamientos largos (disparo por intervalos): se puede usar 1 de cada 2 o 3 fotos (mitad o tercio de tiempo y memoria)
+  const nP = state.photos.length; $('#opt-every-box').hidden = nP < 120;
+  $('#opt-every').value = String(p.every || (nP > 250 ? 2 : 1));
+  $('#opt-every-hint').textContent = nP >= 120 ? `${nP} fotos. Con fotos muy seguidas (por intervalos) basta 1 de cada 2: tarda la mitad y necesita menos memoria.` : '';
   $('#proc-settings').hidden = false; $('#proc-run').hidden = true; go('process');
 };
 function onProgress(m) {
   if (m.frac != null) $('#proc-fill').style.width = (m.frac * 100).toFixed(1) + '%';
   self.Nativo?.progreso?.(m);
-  if (m.msg) { $('#proc-msg').textContent = m.msg; const l = $('#proc-log'); l.textContent += `[${m.t.toFixed(0)} s] ${m.msg}\n`; l.scrollTop = l.scrollHeight; }
+  if (m.msg) { $('#proc-msg').textContent = m.msg; const l = $('#proc-log'); l.textContent += `[${m.t.toFixed(0)} s] ${m.msg}\n`; l.scrollTop = l.scrollHeight; saveRunLog(); }
+}
+// Registro del cálculo en curso guardado cada pocos segundos: si el sistema cierra la app (falta de memoria),
+// al volver a abrir el levantamiento se ve en qué paso se cortó. Las fotos están en la base de datos y no se pierden.
+let runLogT = 0;
+function saveRunLog(force) {
+  if (!state.running || (!force && Date.now() - runLogT < 3000)) return; runLogT = Date.now();
+  const lines = $('#proc-log').textContent.split('\n'), tail = lines.slice(-80).join('\n');
+  try { localStorage.setItem('nubemovil.run', JSON.stringify({ id: state.running, t: Date.now(), n: state.photos.length, mem: memInfo(), log: tail })); } catch (e) { /* */ }
+}
+function memInfo() { const m = performance.memory; return m ? `${Math.round(m.usedJSHeapSize / 1e6)} MB de ${Math.round(m.jsHeapSizeLimit / 1e6)} MB` : null; }
+async function checkCrashedRun() {
+  let r = null; try { r = JSON.parse(localStorage.getItem('nubemovil.run') || 'null'); } catch (e) { /* */ }
+  if (!r || state.running || !state.project || r.id !== state.project.id) return;
+  localStorage.removeItem('nubemovil.run');
+  const last = (r.log || '').trim().split('\n').pop() || '';
+  state.project.lastLog = (r.log || '') + `\n❌ El cálculo se cortó aquí (la app se cerró, probablemente por falta de memoria del móvil) · ${new Date(r.t).toLocaleString('es-ES')}`;
+  await DB.put('projects', state.project);
+  alert(`El último cálculo de este levantamiento se cortó (el sistema cerró la app, casi seguro por falta de memoria).\n\nÚltimo paso: ${last.replace(/^\[\d+ s\] /, '')}\n\nLas ${state.photos.length} fotos están intactas. Vuelve a tocar «Generar nube»; si se vuelve a cortar, prueba con calidad «Rápida» o desmarca «Nube densa».`);
 }
 $('#btn-run').onclick = async () => {
   if (!workerReady) { toast('El motor aún se está cargando…'); return; }
   const p = state.project;
   p.markerCm = parseFloat($('#opt-marker').value) || null; p.f35 = parseFloat($('#opt-f35').value) || null; p.loop = $('#opt-loop').checked;
+  p.every = state.photos.length >= 120 ? (parseInt($('#opt-every').value, 10) || 1) : 1;
   await DB.put('projects', p);
-  const q = { fast: { featDim: 960, denseDim: 480, nfeat: 2500 }, normal: { featDim: 1280, denseDim: 640, nfeat: 4000 }, high: { featDim: 1600, denseDim: 960, nfeat: 6000, maxDisp: 192 } }[$('#opt-quality').value];
+  const q = { fast: { featDim: 960, denseDim: 480, nfeat: 2500 }, normal: { featDim: 1280, denseDim: 640, nfeat: 4000 }, high: { featDim: 1600, denseDim: 960, nfeat: 6000, maxDisp: 192 },
+    max: { featDim: 2048, denseDim: 1280, nfeat: 8000, maxDisp: 192, voxelRel: 0.0015 } }[$('#opt-quality').value]; // máxima: pensada para el PC (≈0,7 GB por mapa de profundidad)
   const allCam = state.photos.every(x => x.meta.source === 'camera'), allFull = state.photos.every(x => x.meta.source === 'photo');
   const f35 = p.f35 || state.photos.find(x => x.meta.f35)?.meta.f35 || (allCam ? learnedF35() : allFull ? learnedF35foto() : null) || null;
-  const opts = { ...q, f35, markerSize: p.markerCm ? p.markerCm / 100 : null, loop: p.loop, dense: $('#opt-dense').checked };
+  // nº máximo de mapas de profundidad: en el móvil, 100 (memoria); en el PC, 400
+  const movil = !!self.Nativo?.activo || /Android|iPhone|iPad/i.test(navigator.userAgent);
+  const opts = { ...q, f35, markerSize: p.markerCm ? p.markerCm / 100 : null, loop: p.loop, dense: $('#opt-dense').checked, maxPairs: movil ? 100 : 400 };
   $('#proc-settings').hidden = true; $('#proc-run').hidden = false; $('#proc-log').textContent = ''; procStart = Date.now();
   let wake = null; try { wake = await navigator.wakeLock?.request('screen'); } catch (e) { /* opcional */ }
+  state.running = p.id; saveRunLog(true);
   await self.Nativo?.inicio?.();  // app Android: servicio en primer plano, el cálculo sigue con la pantalla apagada
-  const photos = await DB.photos(p.id);
+  const every = p.every || 1, photos = (await DB.photos(p.id)).filter((x, k) => k % every === 0);
+  if (every > 1) onProgress({ msg: `Se usan ${photos.length} de ${state.photos.length} fotos (1 de cada ${every})`, t: 0 });
   const res = await ask({ type: 'process', blobs: photos.map(x => x.blob), metas: photos.map(x => ({ gravity: x.meta.gravity, f35: x.meta.f35, ar: x.meta.ar || null })), opts });
   try { wake && wake.release(); } catch (e) { /* */ }
+  state.running = null; localStorage.removeItem('nubemovil.run');
   p.lastLog = $('#proc-log').textContent; await DB.put('projects', p);
   self.Nativo?.fin?.(res.type === 'error' ? res.message : `${(res.pos.length / 3).toLocaleString('es-ES')} puntos · ${res.nReg}/${photos.length} fotos usadas`, res.type !== 'error');
   if (res.type === 'error') { p.lastLog += '\n❌ ' + res.message; await DB.put('projects', p); onProgress({ msg: '❌ ' + res.message, t: (Date.now() - procStart) / 1000 }); toast(res.message, 6000); return; }
   const n = res.pos.length / 3;
-  await DB.put('results', { projectId: p.id, n, pos: res.posD, col: res.col, cams: res.cams, basis: res.basis, scaled: res.scaled, scaleInfo: res.scaleInfo, arFrame: res.arFrame, nReg: res.nReg, nPhotos: photos.length, upFromSensor: res.upFromSensor, gps: photos.map(x => x.meta.gps || null), log: $('#proc-log').textContent, created: Date.now() });
+  await DB.put('results', { projectId: p.id, n, pos: res.posD, col: res.col, cams: res.cams, basis: res.basis, scaled: res.scaled, scaleInfo: res.scaleInfo, arFrame: res.arFrame, nReg: res.nReg, nPhotos: photos.length, every, photoIdx: photos.map(x => x.idx), upFromSensor: res.upFromSensor, gps: photos.map(x => x.meta.gps || null), log: $('#proc-log').textContent, created: Date.now() });
   p.hasCloud = true; await DB.put('projects', p);
   // aprender la focal del vídeo de la cámara de la app con el ajuste de haces (si el levantamiento salió bien)
   if (state.photos.every(x => x.meta.source === 'camera') && !p.f35 && res.K && res.nReg >= Math.max(8, 0.7 * photos.length)) {
@@ -1007,3 +1068,4 @@ async function arMarkerTick() {
     Plot.setDistance(m); state.lastMarker = m;
   } catch (e) { /* */ } finally { markerBusy = false; }
 }
+$('#opt-quality').addEventListener('change', (e) => { if (e.target.value === 'max' && (self.Nativo?.activo || /Android|iPhone|iPad/i.test(navigator.userAgent))) toast('«Máxima» está pensada para el PC: en el móvil es muy probable que se quede sin memoria.', 5000); });

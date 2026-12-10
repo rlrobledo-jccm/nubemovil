@@ -118,6 +118,14 @@ Pulsa **A** en la pantalla de cámara. Haz tú la primera foto y después **cami
 - **🔒 Fijar foco y exposición:** congela foco, exposición y balance de blancos en los valores actuales (constraints de Image Capture; Chrome Android y la WebView del APK; en iPhone no).
 - **Resolución completa:** `ImageCapture.takePhoto()` (sensor entero) en vez del fotograma de vídeo; focal de Camera2 en el APK o aprendida aparte para estas fotos. Ocupa 4–6 MB por foto y la app reduce a 1.280–1.600 px al procesar: la ganancia es sobre todo para exportar a otros programas. No mezclar con fotos de vídeo en el mismo levantamiento. Con ARCore (parcela en el APK) no aplica: las fotos son las de ARCore.
 
+## Levantamientos grandes (cientos de fotos)
+
+- Simulación de 333 fotos en una parcela (pruebas/render_plot.py): antes el cálculo necesitaba más de 3 GB (la nube densa crecía sin límite) y en el móvil el sistema cerraba la app. Desde v21: pistas multivista y ajuste de haces con arrays planos, mapas de profundidad compactados por vóxel antes de fusionar y como mucho 150 mapas repartidos por el recorrido. Mismo resultado en las pruebas (cámaras idénticas, nube densa con los mismos puntos).
+- Con más de 120 fotos, «Generar nube» ofrece usar 1 de cada 2 o 3 fotos (por defecto 1 de cada 2 a partir de 250). Con disparo por intervalos las fotos vecinas son casi iguales y basta.
+- El registro del cálculo se guarda cada pocos segundos: si el sistema cierra la app, al volver a abrir el levantamiento se avisa del último paso. Las fotos están en la base de datos de la app y no se pierden.
+- **Calcular en el PC:** «📤 Exportar fotos» en el móvil y, en el PC, la misma web en Chrome con «📦 Importar levantamiento (.zip)» (inicio). Se recuperan el orden, los metadatos de cada foto (giro, GPS, ARCore) y los ajustes de la parcela (`metadatos.json`). Sin metadatos, ordena por nombre con orden numérico.
+- Tiempo orientativo: en un PC, 333 fotos ≈ 10 min de emparejado + 6 min de ajuste + 8 min de nube densa; en el móvil, varias veces más.
+
 ## Georreferenciación (GPS)
 
 - Al capturar, la app guarda la posición GPS de cada foto. En la pantalla de cámara se muestra «GPS ±x m». En las fotos importadas, el GPS se lee del EXIF.

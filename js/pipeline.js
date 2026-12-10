@@ -2,7 +2,7 @@
 (function (G) {
   'use strict';
   const LA = G.LA, Geo = G.Geo, SfM = G.SfM, Dense = G.Dense;
-  const P = {}; P.VERSION = 'v20';
+  const P = {}; P.VERSION = 'v21';
 
   P.resizeRGBA = (src, w, h, maxDim) => {
     const s = Math.min(1, maxDim / Math.max(w, h));
@@ -39,7 +39,7 @@
     det.detectMarkers(g, corners, ids, rej);
     const out = [];
     const nm = Math.min(ids.data32S ? ids.data32S.length : 0, corners.size());
-    for (let i = 0; i < nm; i++) { const c = corners.get(i); if (c && c.data32F && c.data32F.length === 8) out.push({ id: ids.data32S[i], c: Array.from(c.data32F) }); }
+    for (let i = 0; i < nm; i++) { const c = corners.get(i); if (c && c.data32F && c.data32F.length === 8) out.push({ id: ids.data32S[i], c: Array.from(c.data32F) }); try { c && c.delete(); } catch (e) { /* */ } }
     [g, dict, params, ref, det, corners, ids, rej].forEach(m => { try { m.delete(); } catch (e) {} });
     return out;
   };
@@ -189,26 +189,36 @@
         }
         if (best !== null) dpairs.push([i, best]);
       }
-      if (opts.maxPairs && dpairs.length > opts.maxPairs) { const st = dpairs.length / opts.maxPairs; const sel = []; for (let k = 0; k < opts.maxPairs; k++) sel.push(dpairs[Math.floor(k * st)]); dpairs.splice(0, dpairs.length, ...sel); }
+      // Levantamientos muy largos (disparo por intervalos): fotos vecinas casi iguales; con todos los pares la nube densa
+      // no cabe en la memoria del móvil. Se reparten como mucho maxPairs pares a lo largo del recorrido.
+      const maxPairs = opts.maxPairs || 150;
+      if (dpairs.length > maxPairs) log(`Muchas fotos: se calculan ${maxPairs} de ${dpairs.length} mapas de profundidad repartidos por todo el recorrido (memoria)`);
+      if (dpairs.length > maxPairs) { const st = dpairs.length / maxPairs, sel = []; for (let k = 0; k < maxPairs; k++) sel.push(dpairs[Math.floor(k * st)]); dpairs.splice(0, dpairs.length, ...sel); }
       // profundidades por cámara desde los puntos dispersos
       const zsBy = rec.cams.map(() => []);
       for (const p of rec.points.values()) for (const [im] of rec.tracks[p.track]) if (rec.cams[im]) { const z = Geo.toCam(rec.cams[im].R, rec.cams[im].t, p.X)[2]; if (z > 0) zsBy[im].push(z); }
-      const chunks = [], chunkPairs = [];
+      const chunks = [], chunkPairs = [], voxel = medDepth * (opts.voxelRel || 0.003);
       for (let q = 0; q < dpairs.length; q++) {
         const [i, j] = dpairs[q];
         const zs = zsBy[i].sort((a, b) => a - b);
         if (zs.length < 20) continue;
         const zr = [zs[Math.floor(zs.length * 0.02)] * 0.8, zs[Math.floor(zs.length * 0.98)] * 1.25];
         const r = Dense.pair(await getDense(i), await getDense(j), rec.cams[i], rec.cams[j], Kd, zr, { maxDisp: opts.maxDisp || 128 });
-        chunks.push(r.points); chunkPairs.push([i, j]); if (opts.onChunk) opts.onChunk(i, j, r.points);
+        if (opts.onChunk) opts.onChunk(i, j, r.points);
+        chunks.push(Dense.compact(r.points, voxel)); chunkPairs.push([i, j]);
         log(`Mapa de profundidad ${q + 1}/${dpairs.length} (fotos ${i + 1}–${j + 1}): ${(r.points.length / 6) | 0} puntos`, 0.6 + 0.35 * (q + 1) / dpairs.length);
         await tick();
       }
       // descartar mapas de profundidad que no coinciden con los demás (pose dudosa → bloque desplazado)
       if (chunks.length >= 4) {
         // solo la zona de interés (a menos de 1,5× la profundidad mediana de alguna cámara): el fondo lejano lo ve un solo par
-        const Cs = rec.cams.filter(Boolean).map(c => Geo.center(c.R, c.t)), lim2 = (1.5 * medDepth) ** 2;
-        const near = (x, y, z) => { for (const c of Cs) { const dx = x - c[0], dy = y - c[1], dz = z - c[2]; if (dx*dx + dy*dy + dz*dz < lim2) return true; } return false; };
+        // (rejilla de cámaras de lado 1,5× profundidad: con cientos de fotos recorrer todas por punto era lentísimo)
+        const Cs = rec.cams.filter(Boolean).map(c => Geo.center(c.R, c.t)), lim = 1.5 * medDepth, lim2 = lim * lim, cg = new Map();
+        const ck = (a, b, c) => `${a},${b},${c}`;
+        for (const c of Cs) { const k = ck(Math.floor(c[0] / lim), Math.floor(c[1] / lim), Math.floor(c[2] / lim)); (cg.get(k) || cg.set(k, []).get(k)).push(c); }
+        const near = (x, y, z) => { const gx = Math.floor(x / lim), gy = Math.floor(y / lim), gz = Math.floor(z / lim);
+          for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) for (let d = -1; d <= 1; d++) { const l = cg.get(ck(gx + a, gy + b, gz + d)); if (l) for (const c of l) { const dx = x - c[0], dy = y - c[1], dz = z - c[2]; if (dx*dx + dy*dy + dz*dz < lim2) return true; } }
+          return false; };
         const ag = Dense.agreement(chunks, medDepth * 0.02, near), srt = ag.slice().sort((a, b) => a - b), med = srt[srt.length >> 1];
         if (opts.onAgree) opts.onAgree(ag, chunkPairs);
         // mapas con alguna foto situada con escala supuesta («paso medio»): se exige que coincidan casi tan bien como la mediana
@@ -219,7 +229,6 @@
           for (const k of bad.sort((a, b) => b - a)) chunks.splice(k, 1);
         }
       }
-      const voxel = medDepth * (opts.voxelRel || 0.003);
       cloud = Dense.voxelFuse(chunks, voxel, dpairs.length >= 3 ? (opts.minVotes || 2) : 1);
       log(`Nube densa fusionada: ${cloud.pos.length / 3} puntos`, 0.97);
     }

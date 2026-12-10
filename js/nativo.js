@@ -55,7 +55,10 @@
 
   // ---- guardar (Descargas/NubeMovil) o compartir ficheros ----
   const b64 = (u8) => { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); };
-  N.guardar = async (blob, nombre, tipo, compartir = false) => {
+  // en cola: un guardado no empieza hasta que acaba el anterior
+  let colaGuardar = Promise.resolve();
+  N.guardar = (...a) => { const p = colaGuardar.then(() => guardar1(...a)); colaGuardar = p.catch(() => {}); return p; };
+  const guardar1 = async (blob, nombre, tipo, compartir = false) => {
     if (!(blob instanceof Blob)) blob = new Blob([blob], { type: tipo });
     const { id } = await llamar('guardarInicio', { nombre, tipo: tipo || blob.type || 'application/octet-stream' });
     const TROZO = 3 * 1024 * 1024;  // múltiplo de 3: los trozos en base64 se pueden concatenar

@@ -154,35 +154,82 @@
       const k = (y * w + x) * 4;
       out.push(Xw[0], Xw[1], Xw[2], colL[k], colL[k + 1], colL[k + 2]);
     }
-    return { points: out, disp, w, h, B, dmin, nd };
+    return { points: Float32Array.from(out), disp, w, h, B, dmin, nd }; // Float32: un tercio de memoria que un array de JS
   };
 
   // Fusión por rejilla de vóxeles
+  // Clave numérica de una celda (enteros de ±2^16 por eje: 51 bits, exacta en un double). Las claves de texto
+  // ocupaban ~10 veces más memoria y con cientos de mapas de profundidad el móvil se quedaba sin ella.
+  const OFF = 65536, SP = 131072;
+  const cellKey = (ix, iy, iz) => (ix < -OFF || ix >= OFF || iy < -OFF || iy >= OFF || iz < -OFF || iz >= OFF) ? null : ((ix + OFF) * SP + (iy + OFF)) * SP + (iz + OFF);
+  Dense.cellKey = cellKey;
+
+  // Compacta un mapa de profundidad a un punto medio por vóxel fino (x,y,z,r,g,b,peso). La fusión da el mismo
+  // resultado (la media cae en el mismo vóxel y el peso conserva el recuento) con mucha menos memoria.
+  Dense.compact = (pts, voxel) => {
+    const inv = 1 / voxel, map = new Map(); let n = 0, acc = new Float64Array(Math.max(7, (pts.length / 6) * 7));
+    for (let i = 0; i < pts.length; i += 6) {
+      const key = cellKey(Math.floor(pts[i]*inv), Math.floor(pts[i+1]*inv), Math.floor(pts[i+2]*inv)); if (key === null) continue;
+      let a = map.get(key); if (a === undefined) { a = n++; map.set(key, a); }
+      const o = a * 7; for (let c = 0; c < 6; c++) acc[o + c] += pts[i + c]; acc[o + 6]++;
+    }
+    const out = new Float32Array(n * 7);
+    for (let a = 0; a < n; a++) { const o = a * 7, w = acc[o + 6]; for (let c = 0; c < 6; c++) out[o + c] = acc[o + c] / w; out[o + 6] = w; }
+    return out;
+  };
+
+  // chunks: mapas compactados (7 valores por punto, el último es el peso)
   Dense.voxelFuse = (chunks, voxel, minVotes = 1, coarse = 6) => {
     // minVotes = nº de mapas de profundidad DISTINTOS que deben coincidir (consistencia multivista), medido en
     // celdas gruesas (coarse × vóxel) para tolerar el ruido. Un par con la profundidad mal estimada no tiene
     // apoyo de los demás y se descarta (bloques desplazados, estelas). La nube se guarda a resolución fina.
-    const map = new Map(), votes = new Map(), inv = 1 / voxel, invC = inv / coarse;
-    chunks.forEach((pts, ci) => { for (let i = 0; i < pts.length; i += 6) {
-      const key = `${Math.floor(pts[i]*inv)},${Math.floor(pts[i+1]*inv)},${Math.floor(pts[i+2]*inv)}`;
-      let a = map.get(key); if (!a) { a = [0,0,0,0,0,0,0, `${Math.floor(pts[i]*invC)},${Math.floor(pts[i+1]*invC)},${Math.floor(pts[i+2]*invC)}`]; map.set(key, a); }
-      for (let c = 0; c < 6; c++) a[c] += pts[i + c]; a[6]++;
-      let v = votes.get(a[7]); if (!v) { v = [-1, 0]; votes.set(a[7], v); }
-      if (v[0] !== ci) { v[0] = ci; v[1]++; }
-    } });
-    const pos = [], col = [];
-    for (const a of map.values()) { if (votes.get(a[7])[1] < minVotes || (minVotes > 1 && a[6] < 2)) continue; const n = a[6];
-      pos.push(a[0]/n, a[1]/n, a[2]/n); col.push(a[3]/n, a[4]/n, a[5]/n); }
-    return { pos: Float32Array.from(pos), col: Uint8Array.from(col.map(Math.round)) };
+    // Memoria: acumuladores en arrays tipados (xyz en Float64, color y peso en Float32) que crecen ×1,5; índices
+    // repartidos en 16 Map (un Map de JS no admite más de 16,7 millones de entradas); cada mapa de profundidad
+    // se suelta (chunks[ci] = null) en cuanto se ha sumado.
+    const NS = 16, maps = Array.from({ length: NS }, () => new Map()), votes = Array.from({ length: NS }, () => new Map());
+    const inv = 1 / voxel, invC = inv / coarse;
+    let cap = 1 << 16, n = 0, xyz = new Float64Array(cap * 3), cw = new Float32Array(cap * 4), cIdx = new Int32Array(cap);
+    let vcap = 1 << 14, nv = 0, vLast = new Int32Array(vcap), vCnt = new Int32Array(vcap);
+    const grow = (a, len) => { const b = new a.constructor(len); b.set(a); return b; };
+    for (let ci = 0; ci < chunks.length; ci++) {
+      const pts = chunks[ci]; if (!pts) continue;
+      for (let i = 0; i < pts.length; i += 7) {
+        const key = cellKey(Math.floor(pts[i]*inv), Math.floor(pts[i+1]*inv), Math.floor(pts[i+2]*inv)); if (key === null) continue;
+        const M = maps[key % NS];
+        let a = M.get(key);
+        if (a === undefined) {
+          const kc = cellKey(Math.floor(pts[i]*invC), Math.floor(pts[i+1]*invC), Math.floor(pts[i+2]*invC)), V = votes[kc % NS];
+          let v = V.get(kc);
+          if (v === undefined) {
+            if (nv === vcap) { vcap = Math.ceil(vcap * 1.5); vLast = grow(vLast, vcap); vCnt = grow(vCnt, vcap); }
+            v = nv++; vLast[v] = -1; vCnt[v] = 0; V.set(kc, v);
+          }
+          if (n === cap) { cap = Math.ceil(cap * 1.5); xyz = grow(xyz, cap * 3); cw = grow(cw, cap * 4); cIdx = grow(cIdx, cap); }
+          a = n++; cIdx[a] = v; M.set(key, a);
+        }
+        const wt = pts[i + 6], o3 = a * 3, o4 = a * 4;
+        xyz[o3] += pts[i] * wt; xyz[o3 + 1] += pts[i + 1] * wt; xyz[o3 + 2] += pts[i + 2] * wt;
+        cw[o4] += pts[i + 3] * wt; cw[o4 + 1] += pts[i + 4] * wt; cw[o4 + 2] += pts[i + 5] * wt; cw[o4 + 3] += wt;
+        const v = cIdx[a]; if (vLast[v] !== ci) { vLast[v] = ci; vCnt[v]++; }
+      }
+      chunks[ci] = null;
+    }
+    maps.forEach(M => M.clear()); votes.forEach(V => V.clear());
+    const keep = (a) => !(vCnt[cIdx[a]] < minVotes || (minVotes > 1 && cw[a * 4 + 3] < 2));
+    let m = 0; for (let a = 0; a < n; a++) if (keep(a)) m++;
+    const pos = new Float32Array(m * 3), col = new Uint8Array(m * 3); let k = 0;
+    for (let a = 0; a < n; a++) { if (!keep(a)) continue; const c = cw[a * 4 + 3];
+      for (let d = 0; d < 3; d++) { pos[k * 3 + d] = xyz[a * 3 + d] / c; col[k * 3 + d] = Math.round(cw[a * 4 + d] / c); } k++; }
+    return { pos, col };
   };
 
   // Consistencia entre mapas de profundidad: fracción de los puntos de cada mapa que caen en celdas
   // (de tamaño cell) ocupadas también por algún otro mapa. Un mapa con la pose mal estimada queda desplazado
-  // respecto al resto y su acuerdo es bajo.
-  Dense.agreement = (chunks, cell, keep = null) => {
+  // respecto al resto y su acuerdo es bajo. Es una fracción: basta con una muestra de hasta 20.000 puntos por mapa.
+  Dense.agreement = (chunks, cell, keep = null, maxPts = 20000) => {
     const inv = 1 / cell, owner = new Map(), keys = [];
-    chunks.forEach((pts, ci) => { const ks = new Set();
-      for (let i = 0; i < pts.length; i += 6) if (!keep || keep(pts[i], pts[i+1], pts[i+2])) ks.add(`${Math.floor(pts[i]*inv)},${Math.floor(pts[i+1]*inv)},${Math.floor(pts[i+2]*inv)}`);
+    chunks.forEach((pts, ci) => { const ks = new Set(), np = pts.length / 7, st = Math.max(1, Math.floor(np / maxPts)) * 7;
+      for (let i = 0; i < pts.length; i += st) if (!keep || keep(pts[i], pts[i+1], pts[i+2])) { const k = cellKey(Math.floor(pts[i]*inv), Math.floor(pts[i+1]*inv), Math.floor(pts[i+2]*inv)); if (k !== null) ks.add(k); }
       for (const k of ks) { const o = owner.get(k); if (o === undefined) owner.set(k, ci); else if (o !== ci) owner.set(k, -1); }
       keys.push(ks); });
     return keys.map(ks => { if (ks.size < 50) return 1; let a = 0; for (const k of ks) if (owner.get(k) === -1) a++; return a / ks.size; });
