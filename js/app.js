@@ -20,6 +20,10 @@ function go(view) {
 document.querySelectorAll('[data-go]').forEach(b => b.addEventListener('click', () => go(b.dataset.go)));
 const fmtDate = (t) => new Date(t).toLocaleString('es-ES', { dateStyle: 'short', timeStyle: 'short' });
 function download(buf, name, type = 'application/octet-stream') {
+  if (self.Nativo?.activo) {  // app Android: la WebView no descarga blobs → se guarda en Descargas/NubeMovil
+    self.Nativo.guardar(buf, name, type).then(r => toast(`Guardado en ${r.ruta}`, 4000)).catch(e => toast('No se pudo guardar: ' + (e.message || e), 6000));
+    return;
+  }
   const url = URL.createObjectURL(buf instanceof Blob ? buf : new Blob([buf], { type })); const a = document.createElement('a');
   a.href = url; a.download = name; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 5000);
 }
@@ -33,7 +37,7 @@ worker.onmessage = (ev) => {
   if (m.type === 'ready') { workerReady = true;
     const mixed = (m.parts || []).some(v => v !== m.version) || m.version !== APP_VERSION;
     $('#engine-status').textContent = mixed ? `⚠️ Versión mezclada (app ${APP_VERSION}, motor ${m.version}): cierra la app del todo y ábrela con conexión.` : 'Motor de cálculo listo (funciona sin conexión).';
-    $('#app-version').textContent = `NubeMóvil ${APP_VERSION} · motor ${m.version || '?'}`; return; }
+    $('#app-version').textContent = `NubeMóvil ${APP_VERSION} · motor ${m.version || '?'}` + (self.Nativo?.apk ? ` · APK ${self.Nativo.apk}` : ''); return; }
   if (m.type === 'loading') return;
   for (let i = 0; i < waiters.length; i++) if (waiters[i](m)) { waiters.splice(i, 1); break; }
   if (m.type === 'progress') onProgress(m);
@@ -54,7 +58,7 @@ async function renderHome() {
   for (const p of ps) {
     const li = document.createElement('li');
     li.innerHTML = `<span><b></b><br><small>${fmtDate(p.created)} · ${p.nPhotos || 0} fotos${p.hasCloud ? ' · nube ✓' : ''}</small></span><span>›</span>`;
-    li.querySelector('b').textContent = p.name;
+    li.querySelector('b').textContent = (p.plot ? '🎯 ' : '') + p.name;
     li.onclick = () => openProject(p.id);
     list.appendChild(li);
   }
@@ -63,6 +67,12 @@ $('#btn-new').onclick = async () => {
   const name = `Levantamiento ${new Date().toLocaleDateString('es-ES')} ${new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}`;
   const id = await DB.put('projects', { name, created: Date.now(), nPhotos: 0 });
   await openProject(id);
+};
+// Parcela de campo: levantamiento nuevo con el modo parcela circular; al activarlo se abre la cámara
+$('#btn-new-plot').onclick = async () => {
+  const name = `Parcela ${new Date().toLocaleDateString('es-ES')} ${new Date().toLocaleTimeString('es-ES', { hour: '2-digit', minute: '2-digit' })}`;
+  const id = await DB.put('projects', { name, created: Date.now(), nPhotos: 0 });
+  await openProject(id); state.plotNew = true; $('#btn-plot').onclick();
 };
 $('#btn-help').onclick = () => $('#help').showModal();
 
@@ -74,6 +84,7 @@ async function renderProject() {
   state.photos = await DB.photos(p.id);
   const res = await DB.get('results', p.id);
   $('#btn-view').disabled = !res;
+  plotStatus();
   const ov = state.photos.slice(1).map(ph => ph.meta.overlap).filter(v => v != null);
   const low = ov.filter(v => v < 0.5).length;
   $('#p-stats').textContent = `${state.photos.length} fotos` + (ov.length ? ` · solape medio ${(100 * ov.reduce((a, b) => a + b, 0) / ov.length).toFixed(0)} %` : '') +
@@ -96,6 +107,7 @@ async function reindex() {
   state.project.nPhotos = ph.length; await DB.put('projects', state.project);
 }
 async function shareOrDownload(file) {
+  if (self.Nativo?.activo) { try { await self.Nativo.guardar(file, file.name, file.type, true); } catch (e) { toast('No se pudo compartir: ' + (e.message || e), 6000); } return; }
   try { if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: file.name }); return; } }
   catch (e) { if (e && e.name === 'AbortError') return; }
   download(file, file.name, file.type);
@@ -175,6 +187,7 @@ function gravityCam() {
 }
 
 $('#btn-capture').onclick = async () => {
+  if (await arCaptureStart()) return; // app Android en modo parcela: cámara de ARCore con posición respecto al centro
   go('capture'); await enableMotion();
   try {
     state.stream = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1440 } } });
@@ -189,6 +202,7 @@ $('#btn-capture').onclick = async () => {
   motion.qShot = motion.q ? motion.q.slice() : null;
   renderAuto();
   layoutOverlay(); state.liveTimer = setInterval(liveTick, 300); state.statsTimer = setInterval(frameStats, 150);
+  plotCaptureStart();
 };
 // Compensación de exposición (Chrome Android; en iOS no está disponible desde la web)
 // Exposición automática: si hay zonas quemadas baja la compensación; si la imagen queda oscura y sin quemados, la sube.
@@ -268,8 +282,9 @@ function startGPS() {
     }, () => { $('#gps-badge').textContent = 'sin GPS'; }, { enableHighAccuracy: true, maximumAge: 0, timeout: 20000 }); } catch (e) { /* */ }
 }
 function stopCamera() {
+  arStop();
   if (state.gpsWatch != null) { navigator.geolocation.clearWatch(state.gpsWatch); state.gpsWatch = null; }
-  clearInterval(state.liveTimer); state.liveTimer = null; clearInterval(state.statsTimer); state.statsTimer = null; still.prev = null; still.diffs = []; still.sharp = [];
+  clearInterval(state.liveTimer); state.liveTimer = null; clearInterval(state.statsTimer); state.statsTimer = null; clearInterval(state.plotTimer); state.plotTimer = null; clearInterval(state.markerTimer); state.markerTimer = null; still.prev = null; still.diffs = []; still.sharp = [];
   if (state.stream) { state.stream.getTracks().forEach(t => t.stop()); state.stream = null; }
 }
 $('#cap-close').onclick = () => go('project');
@@ -323,7 +338,8 @@ async function autoCheck(r) {
   if (!auto.on || auto.shooting || !state.photos.length || !r) { $('#auto-state').textContent = ''; return; }
   const T = AUTO_T[autoStep()], par = r.parallax || 0, st = still.last || { sharpOk: true };
   const linked = r.inliers >= 15 && r.overlap >= 0.15 && par <= 20;
-  const enough = par >= 0.6 * T || r.overlap <= 0.6;
+  const plotReady = self.Plot.stepReady(); // modo parcela: el paso lo marca el giro alrededor del centro
+  const enough = plotReady != null ? plotReady : (par >= 0.6 * T || r.overlap <= 0.6);
   const gyroOk = motion.rate == null || Date.now() - (motion.rateT || 0) > 1000 || motion.rate < 60;
   const now = Date.now();
   if (linked && enough) { if (!auto.readySince) auto.readySince = now; } else auto.readySince = 0;
@@ -386,6 +402,7 @@ function drawOverlay() {
 let lostArmed = 0;
 $('#shutter').onclick = () => shoot(false);
 async function shoot(force) {
+  if (state.ar) return arShoot();
   const v = $('#video'); if (!v.videoWidth) return;
   const c = document.createElement('canvas'); c.width = v.videoWidth; c.height = v.videoHeight;
   c.getContext('2d').drawImage(v, 0, 0);
@@ -405,6 +422,7 @@ async function shoot(force) {
   const r = state.live && state.photos.length ? state.live : null;
   const gpsNow = state.gps && Date.now() - state.gps.t < 10000 ? { ...state.gps } : null;
   const meta = { source: 'camera', gravity: gravityCam(), gps: gpsNow, overlap: r ? r.overlap : null, inliers: r ? r.inliers : null, parallax: r ? r.parallax : null, shift: r ? r.shift : null, f35: null };
+  meta.plot = self.Plot.onShot(); if (meta.plot) { state.project.plot.state = self.Plot.saveable(); DB.put('projects', state.project); }
   meta.rotPrev = rotSinceShot(); meta.q = motion.q ? Array.from(motion.q) : null; meta.expo = expo.ec ? expo.val : null; motion.qShot = motion.q ? motion.q.slice() : null;
   const rec = await addPhoto(blob, meta);
   $('#cap-count').textContent = state.photos.length;
@@ -424,6 +442,7 @@ $('#btn-process').onclick = () => {
 };
 function onProgress(m) {
   if (m.frac != null) $('#proc-fill').style.width = (m.frac * 100).toFixed(1) + '%';
+  self.Nativo?.progreso?.(m);
   if (m.msg) { $('#proc-msg').textContent = m.msg; const l = $('#proc-log'); l.textContent += `[${m.t.toFixed(0)} s] ${m.msg}\n`; l.scrollTop = l.scrollHeight; }
 }
 $('#btn-run').onclick = async () => {
@@ -437,10 +456,12 @@ $('#btn-run').onclick = async () => {
   const opts = { ...q, f35, markerSize: p.markerCm ? p.markerCm / 100 : null, loop: p.loop, dense: $('#opt-dense').checked };
   $('#proc-settings').hidden = true; $('#proc-run').hidden = false; $('#proc-log').textContent = ''; procStart = Date.now();
   let wake = null; try { wake = await navigator.wakeLock?.request('screen'); } catch (e) { /* opcional */ }
+  await self.Nativo?.inicio?.();  // app Android: servicio en primer plano, el cálculo sigue con la pantalla apagada
   const photos = await DB.photos(p.id);
   const res = await ask({ type: 'process', blobs: photos.map(x => x.blob), metas: photos.map(x => ({ gravity: x.meta.gravity, f35: x.meta.f35 })), opts });
   try { wake && wake.release(); } catch (e) { /* */ }
   p.lastLog = $('#proc-log').textContent; await DB.put('projects', p);
+  self.Nativo?.fin?.(res.type === 'error' ? res.message : `${(res.pos.length / 3).toLocaleString('es-ES')} puntos · ${res.nReg}/${photos.length} fotos usadas`, res.type !== 'error');
   if (res.type === 'error') { p.lastLog += '\n❌ ' + res.message; await DB.put('projects', p); onProgress({ msg: '❌ ' + res.message, t: (Date.now() - procStart) / 1000 }); toast(res.message, 6000); return; }
   const n = res.pos.length / 3;
   await DB.put('results', { projectId: p.id, n, pos: res.posD, col: res.col, cams: res.cams, basis: res.basis, scaled: res.scaled, scaleInfo: res.scaleInfo, nReg: res.nReg, nPhotos: photos.length, upFromSensor: res.upFromSensor, gps: photos.map(x => x.meta.gps || null), log: $('#proc-log').textContent, created: Date.now() });
@@ -586,7 +607,7 @@ $('#vw-scale-apply').onclick = async () => {
 };
 
 // ---------- arranque ----------
-if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && location.protocol !== 'file:' && !self.Nativo?.activo) navigator.serviceWorker.register('sw.js').catch(() => {});
 renderHome();
 
 // ---------- focal de la cámara de la app (se aprende sola) ----------
@@ -600,3 +621,176 @@ function showCalib() {
 }
 localStorage.removeItem('nubemovil.f35'); // calibración antigua con foto nativa: no corresponde al vídeo
 showCalib();
+
+
+// ---------- modo parcela circular ----------
+// Plan de vueltas alrededor de un centro fijo (js/plot.js) y guía en la cámara.
+const Plot = self.Plot;
+function plotStatus() {
+  const pl = state.project && state.project.plot, el = $('#plot-status');
+  el.hidden = !pl;
+  if (pl) el.textContent = `🎯 Parcela de ${pl.plan.R} m activa: ${pl.plan.rings.map((g, i) => `vuelta ${i + 1} a ${g.r} m (${g.n} fotos)`).join(', ')}. Profundidad útil ≈ ${pl.plan.Zu} m.`;
+}
+function plotPlanFromForm() {
+  return Plot.plan({ R: parseFloat($('#pl-r').value) || 10, D: (parseFloat($('#pl-d').value) || 15) / 100, quality: $('#pl-q').value, tiers: +$('#pl-t').value || 1, markerCm: parseFloat($('#pl-m').value) || null, f35: state.project.f35 || learnedF35() || 26 });
+}
+function renderPlotPlan() {
+  const P = plotPlanFromForm(), c = (x) => String(x).replace('.', ',');
+  $('#pl-plan').innerHTML = `<p>Con troncos de ${c(P.D * 100)} cm y calidad ${P.quality === 'high' ? 'alta' : 'normal'}, los troncos salen bien hasta unos <b>${c(P.Zu)} m</b> de la cámara más cercana que los ve.
+    Más lejos ocupan menos de 8 píxeles en la nube densa y dan pocos puntos y ruidosos.</p>
+    <table><tr><th>Vuelta</th><th>Radio</th><th>Estaciones</th><th>Giro</th><th>Paso</th></tr>
+    ${P.rings.map((g, i) => `<tr><td>${i + 1}</td><td>${c(g.r)} m</td><td>${g.n}</td><td>${c(g.deg.toFixed(1))}°</td><td>${c(g.step.toFixed(2))} m</td></tr>`).join('')}</table>
+    <p>Total ≈ ${P.total} fotos${P.tiers === 2 ? ' (2 por estación: horizontal y otra inclinada unos 30° hacia arriba, sin moverte)' : ''}.${P.rings.length > 1 ? ' Entre vueltas, camina hacia el centro con una foto por paso para enlazarlas.' : ''}
+    Todas las fotos miran al centro. Para mantener el radio, lleva una cinta o cuerda atada al jalón central, o marca antes el círculo.</p>`;
+  return P;
+}
+$('#btn-plot').onclick = () => {
+  const pl = state.project.plot;
+  if (pl) { $('#pl-r').value = pl.plan.R; $('#pl-d').value = Math.round(pl.plan.D * 100); $('#pl-q').value = pl.plan.quality; $('#pl-t').value = String(pl.plan.tiers || 1); $('#pl-m').value = pl.plan.markerCm || ''; }
+  renderPlotPlan(); $('#pl-off').hidden = !pl; $('#plot-dlg').showModal();
+};
+['#pl-r', '#pl-d', '#pl-q', '#pl-t', '#pl-m'].forEach(id => $(id).addEventListener('input', renderPlotPlan));
+$('#plot-dlg').addEventListener('close', async () => {
+  const v = $('#plot-dlg').returnValue; if (v !== 'on') state.plotNew = false;
+  if (v === 'on') { state.project.plot = { plan: renderPlotPlan(), state: null };
+    if (state.photos.length) toast('El levantamiento ya tiene fotos: la guía de parcela empieza a contar desde la próxima.', 4500); }
+  else if (v === 'off') delete state.project.plot; else return;
+  await DB.put('projects', state.project); plotStatus();
+  if (v === 'on' && state.plotNew) { state.plotNew = false; $('#btn-capture').onclick(); }
+});
+function plotCaptureStart() {
+  const pl = state.project.plot;
+  $('#plot-hud').hidden = !pl; $('#plot-cross').hidden = !pl;
+  if (!pl) { Plot.start(null); return; }
+  Plot.start(pl.plan, pl.state);
+  const tick = () => {
+    const g = Plot.guide(); if (!g) return;
+    if (state.ar && !state.ar.centro) Object.assign(g, { head: '📍 Marca el centro de la parcela', cls: 'warn', btn: null, progress: 0,
+      txt: 'Ponte junto al jalón central con el móvil pegado a él, a la altura a la que lo vas a llevar. Cuando arriba ponga «seguimiento OK», pulsa «📍 Marcar centro».' });
+    $('#plot-hud').className = g.cls; $('#plot-head').textContent = g.head; $('#plot-msg').textContent = g.txt;
+    $('#plot-next').hidden = !g.btn; if (g.btn) $('#plot-next').textContent = g.btn;
+    const dl = Plot.distLine(); $('#plot-dist').hidden = !dl;
+    if (dl) { $('#plot-dist').textContent = dl.txt; $('#plot-dist').className = 'd-' + dl.cls; }
+    Plot.draw($('#plot-map'));
+  };
+  tick(); state.plotTimer = setInterval(tick, 200);
+  $('#plot-cal').hidden = !pl.plan.markerCm;
+  if (pl.plan.markerCm) state.markerTimer = setInterval(markerTick, 500);
+}
+// Distancia al centro: busca el marcador en un recorte central del vídeo a resolución completa
+// (el jalón va centrado en la línea vertical). Focal: calibrada (f35) o 26 mm, con factor de corrección propio.
+let markerBusy = false;
+async function markerTick() {
+  if (state.ar) return arMarkerTick();
+  const v = $('#video'), pl = state.project && state.project.plot; if (markerBusy || !v.videoWidth || !workerReady || !pl) return;
+  markerBusy = true;
+  try {
+    const W = v.videoWidth, H = v.videoHeight, cw = Math.min(W, 720), ch = Math.min(H, 960), ox = (W - cw) >> 1, oy = (H - ch) >> 1;
+    const c = markerTick.c || (markerTick.c = document.createElement('canvas')); c.width = cw; c.height = ch;
+    const ctx = c.getContext('2d', { willReadFrequently: true }); ctx.drawImage(v, ox, oy, cw, ch, 0, 0, cw, ch);
+    const d = ctx.getImageData(0, 0, cw, ch).data, g = new Uint8Array(cw * ch);
+    for (let i = 0; i < cw * ch; i++) g[i] = (d[4*i] * 77 + d[4*i+1] * 150 + d[4*i+2] * 29) >> 8;
+    const r = await ask({ type: 'marker', gray: g, w: cw, h: ch }, [g.buffer]);
+    const f35 = state.project.f35 || learnedF35() || 26, k = parseFloat(localStorage.getItem('nubemovil.distK')) || 1;
+    const m = Plot.markerDistance(r.markers, Pipeline.focalFrom35(f35, W, H) * k, pl.plan.markerCm / 100, ox, oy, W);
+    Plot.setDistance(m); state.lastMarker = m;
+  } finally { markerBusy = false; }
+}
+$('#plot-cal').onclick = () => {
+  const m = state.lastMarker; if (!m || Date.now() - (Plot.state.dist || {}).t > 1500) { toast('Apunta al marcador del jalón para calibrar.'); return; }
+  const real = parseFloat((prompt(`La app mide ${m.z.toFixed(2)} m. Escribe la distancia real medida con cinta (m):`) || '').replace(',', '.'));
+  if (!(real > 0)) return;
+  const k = (parseFloat(localStorage.getItem('nubemovil.distK')) || 1) * real / m.z; localStorage.setItem('nubemovil.distK', String(k));
+  toast(`Distancia calibrada (factor ${k.toFixed(3)}). Se guarda en este móvil.`, 4000);
+};
+$('#plot-next').onclick = async () => { Plot.nextRing(); state.project.plot.state = Plot.saveable(); await DB.put('projects', state.project); };
+
+// ---------- ARCore (solo app Android, modo parcela) ----------
+// ARCore tiene la cámara y la pinta detrás de la página; da la posición del móvil respecto a un ancla puesta en el centro
+// (marcado con el móvil junto al jalón). Con eso la guía sabe la distancia real al centro y cuánto has avanzado en la vuelta.
+// Si se pierde el seguimiento, sigue el giróscopo y, si hay marcador en el jalón, la distancia por el marcador.
+const AR_MOTIVOS = { INSUFFICIENT_LIGHT: 'poca luz', EXCESSIVE_MOTION: 'te mueves demasiado rápido', INSUFFICIENT_FEATURES: 'poca textura a la vista', CAMERA_UNAVAILABLE: 'cámara ocupada', BAD_STATE: 'error interno' };
+async function arCaptureStart() {
+  const N = self.Nativo;
+  if (!N?.activo || !N.ar || !state.project.plot || localStorage.getItem('nubemovil.sinAR') === '1') return false;
+  const disp = await N.ar.disponible(); if (!disp.soportado && !disp.transitorio) return false;
+  let r;
+  try { r = await N.ar.iniciar(); }
+  catch (e) { toast('ARCore no disponible (' + (e.message || e) + '). Se usa la cámara normal con giróscopo y marcador.', 6000); return false; }
+  if (r.estado === 'instalando') { toast('Instala «Servicios de Google Play para RA» desde la tienda y vuelve a abrir la cámara.', 7000); return true; }
+  go('capture'); await enableMotion();
+  state.ar = { centro: false, res: r.res, shooting: false };
+  document.body.classList.add('ar');
+  startGPS(); $('#cap-count').textContent = state.photos.length;
+  const last = state.photos[state.photos.length - 1]; if (last) $('#last-thumb').src = URL.createObjectURL(last.thumb); else $('#last-thumb').removeAttribute('src');
+  state.live = null; $('#ov-fill').style.width = '0%'; $('#ov-text').textContent = 'ARCore: iniciando…';
+  renderAuto(); plotCaptureStart(); Plot.setARMode(true, 'Iniciando seguimiento');
+  $('#plot-center').hidden = false;
+  state.arTimer = setInterval(arTick, 100);
+  return true;
+}
+function arStop() {
+  if (!state.ar) return;
+  clearInterval(state.arTimer); state.arTimer = null; state.ar = null;
+  self.Nativo.ar.parar(); document.body.classList.remove('ar');
+  Plot.setARMode(false); $('#plot-center').hidden = true;
+}
+let arBusy = false;
+async function arTick() {
+  if (arBusy || !state.ar) return; arBusy = true;
+  try {
+    const e = await self.Nativo.ar.estado(); if (!state.ar) return;
+    state.ar.centro = e.centro;
+    const ok = e.track === 'TRACKING' && e.dx != null;
+    $('#plot-center').textContent = e.centro ? '📍 Volver a marcar centro' : '📍 Marcar centro';
+    $('#ov-text').textContent = `ARCore ${e.res} · ` + (ok ? 'seguimiento OK' : 'seguimiento perdido' + (AR_MOTIVOS[e.motivo] ? ` (${AR_MOTIVOS[e.motivo]})` : ''));
+    $('#ov-fill').style.width = ok ? '100%' : '0%'; $('#ov-fill').style.background = ok ? '#2fbf71' : '#e5484d';
+    if (ok && e.centro) {
+      const d = Math.hypot(e.dx, e.dz), az = Math.atan2(e.dz, e.dx) * 180 / Math.PI;
+      let facing = 0; // + = hay que girar a la derecha para mirar al centro
+      if (Math.hypot(e.fx, e.fz) > 0.2 && d > 0.5) { facing = (Math.atan2(-e.dz, -e.dx) - Math.atan2(e.fz, e.fx)) * 180 / Math.PI; facing = ((facing % 360) + 540) % 360 - 180; }
+      Plot.setARMode(true, '');
+      Plot.setAR({ d, az, facing, elev: Math.asin(Math.max(-1, Math.min(1, e.fy))) * 180 / Math.PI });
+    } else {
+      Plot.setAR(null);
+      Plot.setARMode(true, ok ? 'Falta marcar el centro' : 'Seguimiento perdido' + (AR_MOTIVOS[e.motivo] ? ` (${AR_MOTIVOS[e.motivo]})` : ''));
+    }
+    if (auto.on && state.ar.centro) autoCheck({ inliers: 99, overlap: 1, parallax: 0 }); // el paso lo decide la posición
+  } catch (err) { /* sesión parándose */ } finally { arBusy = false; }
+}
+$('#plot-center').onclick = async () => {
+  if (!state.ar) return;
+  if (state.ar.centro && !confirm('¿Volver a marcar el centro aquí? Las distancias pasarán a medirse desde este punto.')) return;
+  try { await self.Nativo.ar.centro(); if (navigator.vibrate) navigator.vibrate(40); toast('Centro marcado. Aléjate hasta la primera vuelta mirando al jalón.', 4000); }
+  catch (e) { toast(e.message || String(e), 5000); }
+};
+async function arShoot() {
+  if (!state.ar || state.ar.shooting) return; state.ar.shooting = true;
+  try {
+    $('#cam-wrap').classList.remove('flash'); void $('#cam-wrap').offsetWidth; $('#cam-wrap').classList.add('flash');
+    const f = await self.Nativo.ar.foto();
+    if (state.photos.length) { const m0 = state.photos[0].meta; if ((m0.w > m0.h) !== (f.w > f.h)) { toast('Mantén la misma orientación que la primera foto.'); return; } }
+    const p = f.pose || {};
+    const gpsNow = state.gps && Date.now() - state.gps.t < 10000 ? { ...state.gps } : null;
+    const meta = { source: 'arcore', gravity: p.gravedad || gravityCam(), gps: gpsNow, overlap: null, inliers: null, parallax: null, shift: null, f35: f.f35 || null,
+      ar: { track: f.track, centro: !!p.centro, pos: p.dx != null ? [p.dx, p.dy, p.dz] : null, q: p.q || null, K: [f.fx, f.fy, f.cx, f.cy] } };
+    meta.plot = Plot.onShot(); if (meta.plot) { state.project.plot.state = Plot.saveable(); DB.put('projects', state.project); }
+    meta.rotPrev = rotSinceShot(); meta.q = motion.q ? Array.from(motion.q) : null; meta.expo = null; motion.qShot = motion.q ? motion.q.slice() : null;
+    const rec = await addPhoto(f.blob, meta);
+    $('#cap-count').textContent = state.photos.length; $('#last-thumb').src = URL.createObjectURL(rec.thumb);
+    if (navigator.vibrate) navigator.vibrate(30);
+  } catch (e) { toast('No se pudo hacer la foto: ' + (e.message || e), 4000); }
+  finally { if (state.ar) state.ar.shooting = false; }
+}
+// Si se pierde el seguimiento y hay marcador en el jalón, se mide la distancia con el marcador sobre la imagen de ARCore
+async function arMarkerTick() {
+  const pl = state.project && state.project.plot; if (Plot.arFresh() || markerBusy || !workerReady || !pl || !pl.plan.markerCm) return;
+  markerBusy = true;
+  try {
+    const r = await self.Nativo.ar.gris();
+    const res = await ask({ type: 'marker', gray: r.gray, w: r.w, h: r.h }, [r.gray.buffer]);
+    const k = parseFloat(localStorage.getItem('nubemovil.distK')) || 1;
+    const m = Plot.markerDistance(res.markers, r.fpx * k, pl.plan.markerCm / 100, r.ox, r.oy, r.W);
+    Plot.setDistance(m); state.lastMarker = m;
+  } catch (e) { /* */ } finally { markerBusy = false; }
+}

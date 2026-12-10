@@ -87,6 +87,9 @@ self.onmessage = async (ev) => {
       const r = liveOverlap(cv, f, msg.w, msg.h);
       self.postMessage({ type: 'live-result', id: msg.id, ...r }); return;
     }
+    if (msg.type === 'marker') { // modo parcela: marcador ArUco en el jalón central
+      self.postMessage({ type: 'marker-result', id: msg.id, markers: Pipeline.detectMarkers(cv, msg.gray, msg.w, msg.h) }); return;
+    }
     if (msg.type === 'process') {
       const { blobs, metas, opts } = msg;
       const src = { count: blobs.length, load: (i, maxDim) => decode(blobs[i], maxDim), meta: (i) => metas[i] || {} };
