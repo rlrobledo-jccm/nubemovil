@@ -15,3 +15,7 @@ Parcela circular (troncos repartidos, cámaras en un anillo mirando al centro):
     python3 eval_parcela.py p2              # error de cámaras y, por tronco, puntos y error radial
     python3 render_plot.py p5 60 6 2        # 2 fotos por estación (horizontal y +30°, a medio paso)
     python3 eval_parcela_altura.py p5       # error de los troncos interiores por franja de altura
+
+Posiciones de ARCore simuladas (escala y marco de la parcela) y LAS para inventario con el suelo limpio:
+
+    node run_parcela_ar.js p5               # deja p5/ltm.las (suelo limpio) y p5/bruta.las, en metros con origen en el centro

@@ -235,6 +235,23 @@
         log(`Escala fijada con ${scaleInfo.markers.length} marcador(es): unidades en metros`); }
       else log('No se encontró el marcador en al menos 2 fotos registradas: la nube queda sin escala real.');
     }
+    // 5b) ARCore (app Android, modo parcela): posiciones del móvil en metros respecto al centro marcado junto al jalón.
+    //     Dan la escala real sin marcador y el marco de la parcela (origen en el centro, Y de ARCore = arriba).
+    let arFrame = null;
+    {
+      const ids = [], C = [], A = [];
+      rec.cams.forEach((c, i) => { const a = src.meta ? (src.meta(i) || {}).ar : null;
+        if (c && a && a.pos && a.centro && (!a.track || a.track === 'TRACKING')) { ids.push(i); C.push(Geo.center(c.R, c.t)); A.push(a.pos); } });
+      let f = ids.length >= 5 ? P.arAlign(C, A) : null;
+      if (f && !scaleInfo) {
+        P.applyScale(rec, cloud, f.s); for (let i = 0; i < sparse.pos.length; i++) sparse.pos[i] *= f.s;
+        scaleInfo = { source: 'arcore', scale: f.s, markers: [], rms: f.rms, n: f.n };
+        log(`Escala fijada con las posiciones de ARCore (${f.n}/${ids.length} fotos, ajuste ±${(f.rms * 100).toFixed(1)} cm): unidades en metros`);
+        f = P.arAlign(ids.map(i => Geo.center(rec.cams[i].R, rec.cams[i].t)), A);
+      } else if (f) log(`ARCore: la escala del marcador y la de ARCore difieren un ${(100 * Math.abs(f.s - 1)).toFixed(1)} %`);
+      else if (ids.length >= 5) log('⚠️ Las posiciones de ARCore no encajan con la reconstrucción (seguimiento con saltos): no se usan.');
+      if (f) arFrame = { R: Array.from(f.R), t: f.t, rms: f.rms, n: f.n };
+    }
     // 6) vertical: gravedad del acelerómetro si existe; si no, el "arriba" medio de las cámaras
     let up = [0, 0, 0], nUp = 0;
     rec.cams.forEach((c, i) => { if (!c) return; const g = src.meta ? (src.meta(i) || {}).gravity : null;
@@ -242,7 +259,7 @@
     up = LA.normalize(up);
     const cams = rec.cams.map((c, i) => c ? { i, R: Array.from(c.R), t: Array.from(c.t), C: Geo.center(c.R, c.t) } : null);
     log(`Terminado en ${((Date.now() - t0) / 1000).toFixed(1)} s`, 1);
-    return { cloud: cloud || sparse, sparse, cams, K: { ...rec.K, w: W, h: H }, scaled: !!scaleInfo, scaleInfo, nReg, up, upFromSensor: nUp > 0 };
+    return { cloud: cloud || sparse, sparse, cams, K: { ...rec.K, w: W, h: H }, scaled: !!scaleInfo, scaleInfo, nReg, up, upFromSensor: nUp > 0, arFrame };
   };
 
   // PLY binario (little endian) con color
@@ -267,12 +284,14 @@
   'use strict';
   const LA = G.LA, P = G.Pipeline;
   // Devuelve posiciones Float64 en un sistema: Z = arriba, X = dirección de avance de la primera cámara, origen = primera cámara
+  // Con ARCore (res.arFrame): origen en el centro marcado de la parcela (jalón, a la altura del móvil) y ejes de ARCore.
   P.orient = (res) => {
-    const z = LA.normalize(res.up);
-    const c0 = res.cams.find(Boolean);
-    const xcam = [c0.R[0], c0.R[1], c0.R[2]]; // eje x de la cámara en el mundo
+    let z = LA.normalize(res.up), o, xcam;
+    const c0 = res.cams.find(Boolean), F = res.arFrame;
+    if (F) { const R = Float64Array.from(F.R); z = LA.normalize(LA.mtv3(R, [0, 1, 0])); xcam = LA.mtv3(R, [1, 0, 0]); o = LA.scale(LA.mtv3(R, F.t), -1); }
+    else { xcam = [c0.R[0], c0.R[1], c0.R[2]]; o = c0.C; } // eje x de la primera cámara; origen en ella
     const x = LA.normalize(LA.sub(xcam, LA.scale(z, LA.dot(xcam, z)))), y = LA.cross(z, x);
-    const o = c0.C, pos = res.cloud.pos, n = pos.length / 3, out = new Float64Array(n * 3);
+    const pos = res.cloud.pos, n = pos.length / 3, out = new Float64Array(n * 3);
     for (let i = 0; i < n; i++) {
       const d = [pos[3*i] - o[0], pos[3*i+1] - o[1], pos[3*i+2] - o[2]];
       out[3*i] = LA.dot(d, x); out[3*i+1] = LA.dot(d, y); out[3*i+2] = LA.dot(d, z);
@@ -407,5 +426,129 @@
     out.set(new TextEncoder().encode('GeoKeyDirectoryTag'), HS + 22);
     keys.forEach((k, i) => dv.setUint16(HS + VH + 2 * i, k, true));
     return out.buffer;
+  };
+})(typeof self !== 'undefined' ? self : globalThis);
+
+// ---- Escala y marco de la parcela con ARCore, y limpieza del suelo para programas de inventario (LTM) ----
+(function (G) {
+  'use strict';
+  const LA = G.LA, P = G.Pipeline;
+
+  // Semejanza robusta (Umeyama) que lleva los centros de cámara de la reconstrucción (C) a las posiciones de ARCore (A).
+  // Devuelve { s, R, t, rms, n, extent } con A ≈ s·R·C + t, o null si no hay datos suficientes o no encajan.
+  P.arAlign = (C, A) => {
+    let idx = C.map((_, i) => i);
+    const fit = (ix) => {
+      const n = ix.length; let mc = [0, 0, 0], ma = [0, 0, 0];
+      for (const i of ix) { mc = LA.add(mc, C[i]); ma = LA.add(ma, A[i]); }
+      mc = LA.scale(mc, 1 / n); ma = LA.scale(ma, 1 / n);
+      const S = new Float64Array(9); let vc = 0;
+      for (const i of ix) { const c = LA.sub(C[i], mc), a = LA.sub(A[i], ma); vc += LA.dot(c, c);
+        for (let r = 0; r < 3; r++) for (let k = 0; k < 3; k++) S[3*r+k] += a[r] * c[k]; }
+      const { U, s: sv, V } = LA.svd3(S);
+      const D = LA.det3(LA.mul3(U, LA.t3(V))) < 0 ? -1 : 1;
+      const Dm = Float64Array.from([1, 0, 0, 0, 1, 0, 0, 0, D]);
+      const R = LA.mul3(LA.mul3(U, Dm), LA.t3(V));
+      const s = (sv[0] + sv[1] + D * sv[2]) / (vc || 1);
+      const t = LA.sub(ma, LA.scale(LA.mv3(R, mc), s));
+      const res = C.map((c, i) => LA.norm(LA.sub(LA.add(LA.scale(LA.mv3(R, c), s), t), A[i])));
+      return { s, R, t, res };
+    };
+    if (idx.length < 5) return null;
+    let f = fit(idx);
+    for (let it = 0; it < 3; it++) {
+      const r = idx.map(i => f.res[i]).sort((a, b) => a - b), med = r[r.length >> 1];
+      const keep = idx.filter(i => f.res[i] <= Math.max(0.05, 3 * med));
+      if (keep.length === idx.length || keep.length < 5) break;
+      idx = keep; f = fit(idx);
+    }
+    let ext = 0; for (const i of idx) for (const j of idx) ext = Math.max(ext, LA.norm(LA.sub(A[i], A[j])));
+    const rms = Math.sqrt(idx.reduce((a, i) => a + f.res[i] ** 2, 0) / idx.length);
+    if (ext < 1 || rms > 0.05 * ext || !(f.s > 0)) return null;
+    return { s: f.s, R: f.R, t: f.t, rms, n: idx.length, extent: ext };
+  };
+
+  // Suelo bien definido: en programas que sacan el MDT del punto más bajo de cada celda (LTM), el ruido de la
+  // fotogrametría bajo el suelo lo hunde varios cm. Aquí se ajusta un plano local por celda de 25 cm (ventana de
+  // 75 cm) a los puntos de la franja del suelo, se quitan los que quedan por debajo (ruido) y se llevan al plano
+  // los que están dentro del ruido. Troncos, matorral y todo lo que sobresale del suelo no se toca.
+  // pos: Float64Array/Array (Z arriba, metros). Devuelve { pos, col, removed, snapped, sigma }.
+  P.groundClean = (oc, opts = {}) => {
+    const pos = oc.pos, col = oc.col, n = pos.length / 3, big = 0.5, cell = opts.cell || 0.25, band = 0.3, MAXS = 400;
+    if (!n) return { pos, col, removed: 0, snapped: 0, sigma: 0 };
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (let i = 0; i < n; i++) { const x = pos[3*i], y = pos[3*i+1]; if (x < x0) x0 = x; if (x > x1) x1 = x; if (y < y0) y0 = y; if (y > y1) y1 = y; }
+    // agrupar índices por celda con un recuento (sin Map ni arrays por celda: rápido y con poca memoria en el móvil)
+    const group = (key, nc) => { const start = new Int32Array(nc + 1); for (let i = 0; i < key.length; i++) if (key[i] >= 0) start[key[i] + 1]++;
+      for (let c = 0; c < nc; c++) start[c + 1] += start[c]; const fill = start.slice(0, nc), idx = new Int32Array(start[nc]);
+      for (let i = 0; i < key.length; i++) if (key[i] >= 0) idx[fill[key[i]]++] = i; return { start, idx }; };
+    // 1) suelo grueso: percentil 10 por celda de 0,5 m con al menos 10 puntos; se descartan las celdas que quedan más
+    //    de 30 cm por encima de la mediana de su entorno 5×5 (sin suelo visto: solo tronco o matorral). En las celdas
+    //    sin suelo fiable no se toca nada.
+    const bx = Math.floor((x1 - x0) / big) + 1, by = Math.floor((y1 - y0) / big) + 1;
+    const kb = new Int32Array(n); for (let i = 0; i < n; i++) kb[i] = Math.floor((pos[3*i] - x0) / big) * by + Math.floor((pos[3*i+1] - y0) / big);
+    const gb = group(kb, bx * by), low = new Float64Array(bx * by).fill(NaN), tmp = new Float64Array(n);
+    for (let c = 0; c < bx * by; c++) { const a = gb.start[c], b = gb.start[c + 1]; if (b - a < 10) continue;
+      const z = tmp.subarray(0, b - a); for (let j = a; j < b; j++) z[j - a] = pos[3 * gb.idx[j] + 2]; z.sort(); low[c] = z[Math.floor((b - a) * 0.1)]; }
+    const coarse = new Float64Array(bx * by).fill(NaN), v = new Float64Array(25);
+    for (let a = 0; a < bx; a++) for (let b = 0; b < by; b++) {
+      const z = low[a * by + b]; if (isNaN(z)) continue; let k = 0;
+      for (let da = -2; da <= 2; da++) for (let db = -2; db <= 2; db++) { const aa = a + da, bb = b + db;
+        if (aa >= 0 && bb >= 0 && aa < bx && bb < by && !isNaN(low[aa * by + bb])) v[k++] = low[aa * by + bb]; }
+      const w = v.subarray(0, k).sort();
+      if (k >= 3 && z - w[k >> 1] <= band) coarse[a * by + b] = z;
+    }
+    // 2) puntos de la franja del suelo, por celda fina
+    const fx = Math.floor((x1 - x0) / cell) + 1, fy = Math.floor((y1 - y0) / cell) + 1;
+    const keep = new Uint8Array(n).fill(1), outZ = Float64Array.from(pos), kf = new Int32Array(n).fill(-1);
+    let removed = 0;
+    for (let i = 0; i < n; i++) {
+      const g = coarse[kb[i]]; if (isNaN(g)) continue;
+      const dz = pos[3*i+2] - g;
+      if (dz < -band) { keep[i] = 0; removed++; continue; }       // muy por debajo del suelo: imposible
+      if (dz > band) continue;
+      kf[i] = Math.floor((pos[3*i] - x0) / cell) * fy + Math.floor((pos[3*i+1] - y0) / cell);
+    }
+    const gf = group(kf, fx * fy);
+    // 3) plano local robusto por celda fina con (una muestra de) los puntos de las 3×3 celdas vecinas
+    let snapped = 0; const sig = [];
+    const sx = new Float64Array(9 * MAXS), sy = new Float64Array(9 * MAXS), sz = new Float64Array(9 * MAXS), res = new Float64Array(9 * MAXS);
+    const use = new Uint8Array(9 * MAXS), srt = new Float64Array(9 * MAXS);
+    for (let a = 0; a < fx; a++) for (let b = 0; b < fy; b++) {
+      const k = a * fy + b, o0 = gf.start[k], o1 = gf.start[k + 1]; if (o0 === o1) continue;
+      const cx = x0 + (a + 0.5) * cell, cy = y0 + (b + 0.5) * cell; let m = 0;
+      for (let da = -1; da <= 1; da++) for (let db = -1; db <= 1; db++) { const aa = a + da, bb = b + db; if (aa < 0 || bb < 0 || aa >= fx || bb >= fy) continue;
+        const kk = aa * fy + bb, p0 = gf.start[kk], p1 = gf.start[kk + 1], st = Math.max(1, Math.ceil((p1 - p0) / MAXS));
+        for (let j = p0; j < p1; j += st) { const i = gf.idx[j]; sx[m] = pos[3*i] - cx; sy[m] = pos[3*i+1] - cy; sz[m] = pos[3*i+2]; m++; } }
+      if (m < 15) continue;
+      use.fill(1, 0, m); let pl = null, s = 0, nUse = m;
+      for (let it = 0; it < 4; it++) {
+        // mínimos cuadrados z = p0 + p1·dx + p2·dy
+        const M = new Float64Array(9), r = [0, 0, 0];
+        for (let j = 0; j < m; j++) { if (!use[j]) continue; const q = [1, sx[j], sy[j]];
+          for (let p = 0; p < 3; p++) { r[p] += q[p] * sz[j]; for (let t = 0; t < 3; t++) M[3*p+t] += q[p] * q[t]; } }
+        for (let p = 0; p < 3; p++) M[4*p] += 1e-6;
+        const Mi = LA.inv3(M); if (!Mi) break; pl = LA.mv3(Mi, r);
+        for (let j = 0; j < m; j++) { res[j] = sz[j] - (pl[0] + pl[1] * sx[j] + pl[2] * sy[j]); srt[j] = res[j]; }
+        const rs = srt.subarray(0, m).sort(), med = rs[m >> 1];
+        for (let j = 0; j < m; j++) srt[j] = Math.abs(res[j] - med);
+        const mad = srt.subarray(0, m).sort()[m >> 1];
+        s = Math.max(0.003, 1.4826 * mad);
+        let nu = 0; for (let j = 0; j < m; j++) { use[j] = Math.abs(res[j] - med) < 2.5 * s ? 1 : 0; nu += use[j]; }
+        if (nu < 10 || nu === nUse) break; nUse = nu;
+      }
+      if (!pl) continue;
+      sig.push(s);
+      for (let j = o0; j < o1; j++) { const i = gf.idx[j];
+        const zp = pl[0] + pl[1] * (pos[3*i] - cx) + pl[2] * (pos[3*i+1] - cy), r = pos[3*i+2] - zp;
+        if (r < -3 * s) { keep[i] = 0; removed++; }
+        else if (r <= 3 * s) { outZ[3*i+2] = zp; snapped++; }
+      }
+    }
+    const nk = n - removed, P2 = new Float64Array(nk * 3), C2 = new Uint8Array(nk * 3);
+    for (let i = 0, j = 0; i < n; i++) if (keep[i]) { P2[3*j] = outZ[3*i]; P2[3*j+1] = outZ[3*i+1]; P2[3*j+2] = outZ[3*i+2];
+      if (col) { C2[3*j] = col[3*i]; C2[3*j+1] = col[3*i+1]; C2[3*j+2] = col[3*i+2]; } j++; }
+    sig.sort((p, q) => p - q);
+    return { pos: P2, col: C2, removed, snapped, sigma: sig.length ? sig[sig.length >> 1] : 0 };
   };
 })(typeof self !== 'undefined' ? self : globalThis);
